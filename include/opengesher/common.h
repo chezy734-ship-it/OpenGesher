@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef OPENGESHER_VERSION
-#define OPENGESHER_VERSION "0.3.0"
+#define OPENGESHER_VERSION "0.4.0"
 #endif
 
 #include <cstdint>
@@ -53,12 +53,17 @@ public:
             std::chrono::system_clock::now().time_since_epoch()).count();
         LogEntry e{lvl, tag, msg, static_cast<uint64_t>(now)};
         entries_.push_back(e);
-        if (entries_.size() > 4000) {
+        if (entries_.size() > 5000) {
             entries_.erase(entries_.begin(), entries_.begin() + 1000);
         }
+        const char* c = "VDIWE";
+        char lvl_ch = c[static_cast<int>(lvl)];
         if (lvl >= min_level_) {
-            const char* c = "VDIWE";
-            std::fprintf(stderr, "[%c/%s] %s\n", c[static_cast<int>(lvl)], tag.c_str(), msg.c_str());
+            std::fprintf(stderr, "[%c/%s] %s\n", lvl_ch, tag.c_str(), msg.c_str());
+        }
+        if (live_file_.is_open()) {
+            live_file_ << "[" << e.timestamp_ms << "] [" << lvl_ch << "/" << tag << "] " << msg << "\n";
+            live_file_.flush();
         }
         if (callback_) callback_(e);
     }
@@ -67,6 +72,29 @@ public:
     void set_callback(std::function<void(const LogEntry&)> cb) {
         std::lock_guard<std::mutex> lk(mu_);
         callback_ = std::move(cb);
+    }
+
+    bool set_live_log_file(const std::filesystem::path& path) {
+        std::lock_guard<std::mutex> lk(mu_);
+        live_file_.close();
+        live_file_.open(path, std::ios::out | std::ios::trunc);
+        return live_file_.is_open();
+    }
+
+    bool export_to_file(const std::filesystem::path& path, const std::string& header_info = "") const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::ofstream out(path, std::ios::out | std::ios::trunc);
+        if (!out) return false;
+        out << "=== ShvungUp v" << OPENGESHER_VERSION << " Diagnostic & Logcat Export ===\n";
+        if (!header_info.empty()) out << header_info << "\n";
+        out << "Total buffered log entries: " << entries_.size() << "\n";
+        out << "------------------------------------------------------------\n";
+        const char* c = "VDIWE";
+        for (const auto& e : entries_) {
+            out << "[" << e.timestamp_ms << "] [" << c[static_cast<int>(e.level)]
+                << "/" << e.tag << "] " << e.message << "\n";
+        }
+        return true;
     }
 
     std::vector<LogEntry> recent(size_t max_count = 200) const {
@@ -79,6 +107,7 @@ private:
     mutable std::mutex mu_;
     std::vector<LogEntry> entries_;
     LogLevel min_level_ = LogLevel::Info;
+    std::ofstream live_file_;
     std::function<void(const LogEntry&)> callback_;
 };
 

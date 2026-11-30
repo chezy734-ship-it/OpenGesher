@@ -198,7 +198,29 @@ int run_self_tests() {
         auto avail = rt.vm().invoke_method("Lcom/google/android/gms/common/GoogleApiAvailability;",
                                            "isGooglePlayServicesAvailable", "(Landroid/content/Context;)I",
                                            {gms, Value::null_val()}, true);
-        check(avail.as_int() == 0, "Phase 2: Google Play Services / microG compatibility stub");
+        // Test expanded microG Location, FCM & Google Maps SDK bridges
+        auto fused = rt.vm().invoke_method("Lcom/google/android/gms/location/LocationServices;",
+            "getFusedLocationProviderClient", "(Landroid/content/Context;)Lcom/google/android/gms/location/FusedLocationProviderClient;",
+            {Value::null_val()}, false);
+        auto loc_task = rt.vm().invoke_method("Lcom/google/android/gms/location/FusedLocationProviderClient;",
+            "getLastLocation", "()Lcom/google/android/gms/tasks/Task;", {fused}, true);
+        auto loc_obj = rt.vm().invoke_method("Lcom/google/android/gms/tasks/Task;",
+            "getResult", "()Ljava/lang/Object;", {loc_task}, true);
+        auto lat = rt.vm().invoke_method("Landroid/location/Location;", "getLatitude", "()D", {loc_obj}, true);
+
+        auto fcm = rt.vm().invoke_method("Lcom/google/firebase/messaging/FirebaseMessaging;",
+            "getInstance", "()Lcom/google/firebase/messaging/FirebaseMessaging;", {}, false);
+        auto tok_task = rt.vm().invoke_method("Lcom/google/firebase/messaging/FirebaseMessaging;",
+            "getToken", "()Lcom/google/android/gms/tasks/Task;", {fcm}, true);
+        auto tok_obj = rt.vm().invoke_method("Lcom/google/android/gms/tasks/Task;",
+            "getResult", "()Ljava/lang/Object;", {tok_task}, true);
+        check(!loc_obj.is_null() && lat.as_double() > 29.0 && !rt.vm().get_string(tok_obj.obj).empty(),
+              "Phase 2: microG FusedLocationProviderClient, Tasks & FirebaseMessaging (FCM)");
+
+        // Test Logcat diagnostic file export
+        std::string test_log = HardwareBridge::get_app_data_dir("org.shvungup.selftest") + "/test_export.log";
+        check(ShellIntegration::export_diagnostic_logs(test_log) && std::filesystem::exists(fs_path(test_log)),
+              "Phase 2: Diagnostic & Logcat file export");
     }
 
     // --- Phase 3: ELF64 x86_64 Native Execution via SysV ABI Trampoline ---
@@ -285,6 +307,21 @@ int main(int argc, char** argv) {
         std::string arg = argv[i];
         if (arg == "--self-test") {
             return run_self_tests();
+        } else if (arg == "--install") {
+            return ShellIntegration::install_application(false) ? 0 : 1;
+        } else if (arg == "--install-silent") {
+            return ShellIntegration::install_application(true) ? 0 : 1;
+        } else if (arg == "--uninstall") {
+            return ShellIntegration::uninstall_application(true, false) ? 0 : 1;
+        } else if (arg == "--uninstall-silent") {
+            return ShellIntegration::uninstall_application(false, true) ? 0 : 1;
+        } else if (arg == "--log-file" && i + 1 < argc) {
+            Logger::instance().set_min_level(LogLevel::Debug);
+            Logger::instance().set_live_log_file(fs_path(argv[++i]));
+        } else if (arg == "--export-logs" && i + 1 < argc) {
+            bool ok = ShellIntegration::export_diagnostic_logs(argv[++i]);
+            std::cout << (ok ? "Logs exported.\n" : "Failed to export logs.\n");
+            return ok ? 0 : 1;
         } else if (arg == "--register-apk") {
             bool ok = ShellIntegration::register_apk_association(ShellIntegration::current_exe_path());
             std::cout << (ok ? "Registered .apk association successfully.\n" : "Failed to register .apk association.\n");
@@ -334,6 +371,10 @@ int main(int argc, char** argv) {
                       << "  shvungup.exe <app.apk>           Run APK in a single Windows process\n"
                       << "  shvungup.exe --info <app.apk>    Inspect APK manifest, DEX, and native libs\n"
                       << "  shvungup.exe --headless <app.apk> Run APK lifecycle headless (for CI/testing)\n"
+                      << "  shvungup.exe --install            Install to Windows Apps & Start Menu\n"
+                      << "  shvungup.exe --uninstall          Cleanly uninstall ShvungUp from Windows\n"
+                      << "  shvungup.exe --log-file <out.log> Stream live verbose Logcat to file\n"
+                      << "  shvungup.exe --hardware           Print live Wi-Fi, BT, Camera, Audio & Battery\n"
                       << "  shvungup.exe --register-apk      Register .apk double-click association\n"
                       << "  shvungup.exe --unregister-apk    Remove .apk file association\n"
                       << "  shvungup.exe --self-test         Run built-in 3-phase test suite\n";

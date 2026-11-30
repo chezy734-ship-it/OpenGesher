@@ -9,10 +9,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg?style=for-the-badge)](LICENSE)
 [![Language: C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/chezy734-ship-it/ShvungUp/releases)
-[![Release](https://img.shields.io/badge/Release-v0.3.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0)
-[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.71%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.4.0)
+[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.75%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.4.0)
 
-[⬇️ Download v0.3.0](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0) •
+[⬇️ Download v0.4.0](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.4.0) •
 [🏗️ Architecture](#-architecture) •
 [⚡ Benchmarks](#-measured-performance) •
 [🚀 Quick Start](#-quick-start) •
@@ -90,9 +90,14 @@ flowchart TD
   - Live **Wi-Fi (`WifiManager`/`WlanApi`)** network scanner, SSID/signal/IPv4 status, and **`ConnectivityManager`**.
   - Live **Bluetooth (`BluetoothAdapter`/`BluetoothDevice`)** radio & paired device discovery + one-click Windows Bluetooth/Wi-Fi Settings shortcuts.
   - Live **Camera (`Camera2` / Media Foundation)**, **Audio (`AudioManager` / WinMM volume)**, **Battery (`BatteryManager`)**, **Clipboard**, and persistent per-device ON/OFF privacy switches in the Dashboard.
+- **Built-in `microG`-Compatible Google Services Bridge** ([`src/framework/gms_stubs.cpp`](src/framework/gms_stubs.cpp)):
+  - Includes `GoogleApiAvailability` (with an ON/OFF toggle in the Dashboard), completed `Task<T>`/`Tasks` callback engine, `FusedLocationProviderClient` (live GPS coordinates), `GoogleSignIn` & `AccountManager`, `FirebaseMessaging` (FCM token), `Google Maps SDK` (`MapView`/`GoogleMap`/`LatLng`), and privacy-preserving zeroed `AdvertisingIdClient`.
+- **Diagnostic & Logcat Export + Normative Windows Setup/Uninstall** ([`src/platform/shell_integration.cpp`](src/platform/shell_integration.cpp)):
+  - Export full diagnostic & Logcat logs anytime via the Dashboard button, pressing **`F12`** inside any running APK window, or `--log-file <out.log>` / `--export-logs <out.log>`.
+  - Standard Windows per-user installation (`--install` / `Install_ShvungUp.bat`) adds ShvungUp to **Windows Settings → Installed Apps** & Start Menu, with full normative uninstallation (`--uninstall` / `Uninstall_ShvungUp.bat` / Windows Installed Apps) cleaning `.apk` associations, shortcuts, registry keys, and optional app data.
 - **Modular Opt-In Extension System (`extensions/`)**:
-  - Core `shvungup.exe` ships **100% store-free** by default (ideal for filtered/NetFree/kosher environments).
-  - Interested users can separately download and install **[`ShvungUp-PlayStore-Extension-v0.3.0.zip`](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0)** ([`extensions/play-store-addon/`](extensions/play-store-addon/README.md)) for opt-in Google Play / Aurora Store APK downloads.
+  - Core `ShvungUp-v0.4.0-win64.zip` ships **100% store-free** by default (ideal for filtered/NetFree/kosher environments).
+  - Interested users can separately install **[`ShvungUp-PlayStore-Extension-v0.4.0.zip`](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.4.0)** (Google Play / Aurora Store downloader) and **[`ShvungUp-MicroG-Extension-v0.4.0.zip`](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.4.0)** (Google Account & GPS configurator).
 
 ### Phase 3 — Native `.so` (ELF64 / JNI / ARM64) & OpenGL ES
 - **JNI 1.6 Bridge** ([`src/native/jni_bridge.cpp`](src/native/jni_bridge.cpp)): Standard JNI name mangling, `JNIEnv` table, `JNI_OnLoad`, and `System.loadLibrary()` integration.

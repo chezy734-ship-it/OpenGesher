@@ -51,6 +51,7 @@ void HardwareBridge::load_settings() {
         else if (k == "audio") g_hw_settings.audio_enabled = val;
         else if (k == "location") g_hw_settings.location_enabled = val;
         else if (k == "clipboard") g_hw_settings.clipboard_enabled = val;
+        else if (k == "gms") g_hw_settings.gms_enabled = val;
     }
 }
 
@@ -62,7 +63,49 @@ void HardwareBridge::save_settings() {
       << "camera=" << (g_hw_settings.camera_enabled ? 1 : 0) << "\n"
       << "audio=" << (g_hw_settings.audio_enabled ? 1 : 0) << "\n"
       << "location=" << (g_hw_settings.location_enabled ? 1 : 0) << "\n"
-      << "clipboard=" << (g_hw_settings.clipboard_enabled ? 1 : 0) << "\n";
+      << "clipboard=" << (g_hw_settings.clipboard_enabled ? 1 : 0) << "\n"
+      << "gms=" << (g_hw_settings.gms_enabled ? 1 : 0) << "\n";
+}
+
+GeoLocationInfo HardwareBridge::get_current_location() {
+    GeoLocationInfo loc;
+    std::string cfg = get_app_data_dir("_system") + "\\location.ini";
+    std::ifstream f(fs_path(cfg));
+    if (f) {
+        std::string line;
+        while (std::getline(f, line)) {
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+            try {
+                if (k == "lat") loc.latitude = std::stod(v);
+                else if (k == "lon") loc.longitude = std::stod(v);
+                else if (k == "acc") loc.accuracy_m = std::stof(v);
+            } catch (...) {}
+        }
+    }
+    return loc;
+}
+
+GoogleAccountInfo HardwareBridge::get_google_account() {
+    GoogleAccountInfo acc;
+    if (!settings().gms_enabled) return acc;
+    std::string cfg = get_app_data_dir("_system") + "\\google_account.ini";
+    std::ifstream f(fs_path(cfg));
+    if (f) {
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "email") acc.email = v;
+            else if (k == "name") acc.display_name = v;
+            else if (k == "id") acc.account_id = v;
+        }
+        acc.signed_in = !acc.email.empty();
+    }
+    return acc;
 }
 
 // ============================================================================

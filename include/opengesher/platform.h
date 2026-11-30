@@ -47,8 +47,17 @@ public:
     static bool register_apk_association(const std::string& exe_path);
     static bool unregister_apk_association();
     static bool is_apk_associated();
+
+    // Normative Windows per-user installation & uninstallation (Settings -> Installed Apps + Start Menu)
+    static bool install_application(bool silent = false);
+    static bool uninstall_application(bool interactive = true, bool purge_app_data = false);
+    static bool is_application_installed();
+
+    // File dialogs & Log export
     static std::string current_exe_path();
     static std::string browse_for_apk_file(void* owner_hwnd);
+    static std::string save_log_file_dialog(void* owner_hwnd);
+    static bool export_diagnostic_logs(const std::string& dest_path);
 };
 
 class LauncherDashboard {

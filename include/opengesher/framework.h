@@ -243,6 +243,20 @@ struct BatteryStatusInfo {
     bool has_battery = false;
 };
 
+struct GeoLocationInfo {
+    double latitude = 31.7683;  // Default: Jerusalem
+    double longitude = 35.2137;
+    float accuracy_m = 15.0f;
+    std::string provider = "fused";
+};
+
+struct GoogleAccountInfo {
+    bool signed_in = false;
+    std::string email;
+    std::string display_name;
+    std::string account_id;
+};
+
 struct HardwareBridgeSettings {
     bool wifi_enabled = true;
     bool bluetooth_enabled = true;
@@ -250,6 +264,7 @@ struct HardwareBridgeSettings {
     bool audio_enabled = true;
     bool location_enabled = true;
     bool clipboard_enabled = true;
+    bool gms_enabled = true; // microG-compatible Google Play Services bridge toggle
 };
 
 class HardwareBridge {
@@ -274,6 +289,10 @@ public:
     static void set_clipboard_text(const std::string& text);
     static void play_notification_beep();
     static void open_windows_settings(const std::string& uri); // e.g. "ms-settings:bluetooth", "ms-settings:network-wifi"
+
+    // Location & Google Account (microG-compatible)
+    static GeoLocationInfo get_current_location();
+    static GoogleAccountInfo get_google_account();
 
     // Persistent bridge toggle settings
     static HardwareBridgeSettings& settings();

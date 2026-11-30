@@ -148,6 +148,14 @@ intptr_t Win32AppWindow::handle_message(uint32_t msg, uintptr_t wp, intptr_t lp)
             return 0;
         }
         case WM_KEYDOWN: {
+            if (wp == VK_F12 && runtime_) {
+                // F12 quick Logcat export from ANY running APK window!
+                std::string path = HardwareBridge::get_app_data_dir("_logs") + "\\logcat_latest.log";
+                if (ShellIntegration::export_diagnostic_logs(path)) {
+                    runtime_->show_toast("Exported Logcat -> " + path, 3200);
+                }
+                return 0;
+            }
             if (runtime_) runtime_->on_key_down(static_cast<uint32_t>(wp));
             return 0;
         }

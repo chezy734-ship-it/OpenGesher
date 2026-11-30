@@ -159,6 +159,58 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
     };
     root->add_child(assoc_btn);
 
+    // Row: Export Logs | Install / Normative Uninstall
+    auto maint_row = std::make_shared<ViewNode>();
+    maint_row->type = ViewType::LinearLayout;
+    maint_row->orientation = Orientation::Horizontal;
+    maint_row->lp_width = -1;
+    maint_row->mar_t = 8;
+    root->add_child(maint_row);
+
+    auto log_btn = std::make_shared<ViewNode>();
+    log_btn->type = ViewType::Button;
+    log_btn->weight = 1.0f;
+    log_btn->text = "Export Logs (F12)";
+    log_btn->bg_color = 0xFF0EA5E9;
+    log_btn->text_color = 0xFFFFFFFF;
+    log_btn->corner_radius = 10.0f;
+    log_btn->mar_r = 5;
+    log_btn->native_on_click = [hwnd, &runtime](ViewNode&) {
+        std::string dst = ShellIntegration::save_log_file_dialog(hwnd);
+        if (!dst.empty()) {
+            if (ShellIntegration::export_diagnostic_logs(dst)) {
+                runtime.show_toast("Logs exported successfully!");
+            } else {
+                runtime.show_toast("Failed to export logs");
+            }
+        }
+    };
+    maint_row->add_child(log_btn);
+
+    auto setup_btn = std::make_shared<ViewNode>();
+    setup_btn->type = ViewType::Button;
+    setup_btn->weight = 1.0f;
+    bool installed = ShellIntegration::is_application_installed();
+    setup_btn->text = installed ? "Uninstall ShvungUp" : "Install to Windows";
+    setup_btn->bg_color = installed ? 0xFFDC2626 : 0xFF7C3AED;
+    setup_btn->text_color = 0xFFFFFFFF;
+    setup_btn->corner_radius = 10.0f;
+    setup_btn->mar_l = 5;
+    setup_btn->native_on_click = [hwnd, &runtime](ViewNode& btn) {
+        if (ShellIntegration::is_application_installed()) {
+            if (ShellIntegration::uninstall_application(true, false)) {
+                PostMessageW(static_cast<HWND>(hwnd), WM_CLOSE, 0, 0);
+            }
+        } else {
+            if (ShellIntegration::install_application(false)) {
+                btn.text = "Uninstall ShvungUp";
+                btn.bg_color = 0xFFDC2626;
+                runtime.show_toast("Installed to Windows Apps & Start Menu!");
+            }
+        }
+    };
+    maint_row->add_child(setup_btn);
+
     // ========================================================================
     // 3. Live Connectivity & Hardware Control Panel (Wi-Fi, Bluetooth, Camera, Audio, Battery)
     // ========================================================================
@@ -194,6 +246,8 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
         auto aud  = HardwareBridge::enumerate_audio_outputs();
         auto bt_r = HardwareBridge::enumerate_bluetooth_radios();
         auto bt_d = HardwareBridge::enumerate_bluetooth_devices(false);
+        auto gacc = HardwareBridge::get_google_account();
+        auto gloc = HardwareBridge::get_current_location();
 
         std::ostringstream oss;
         oss << "Wi-Fi / Network: "
@@ -202,7 +256,10 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
             << "Bluetooth: " << bt_r.size() << " radio(s) | " << bt_d.size() << " paired device(s)\n"
             << "Camera: " << cams.size() << " device(s) | Audio: " << aud.size() << " output(s) ("
             << HardwareBridge::get_master_volume_percent() << "%)\n"
-            << "Battery: " << bat.percent << "%" << (bat.charging ? " (Charging)" : (bat.ac_online ? " (AC)" : ""));
+            << "Battery: " << bat.percent << "%" << (bat.charging ? " (Charging)" : (bat.ac_online ? " (AC)" : "")) << "\n"
+            << "Google / microG: " << (HardwareBridge::settings().gms_enabled ? "Enabled" : "Disabled")
+            << " | Account: " << (gacc.signed_in ? gacc.email : "None (Anonymous)")
+            << " | GPS: " << gloc.latitude << ", " << gloc.longitude;
         status_tv->text = oss.str();
     };
     refresh_status();
@@ -226,6 +283,7 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
         hw_card->add_child(sw);
     };
 
+    add_switch("Google Services Bridge (microG: Location/FCM/Maps/Auth)", st.gms_enabled);
     add_switch("Wi-Fi & Network Bridge (WinHTTP + WLAN)", st.wifi_enabled);
     add_switch("Bluetooth Bridge (Radios & Paired Devices)", st.bluetooth_enabled);
     add_switch("Camera Bridge (Media Foundation / Camera2)", st.camera_enabled);

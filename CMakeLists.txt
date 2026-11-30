@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(OpenGesher VERSION 0.2.0 LANGUAGES CXX)
+project(OpenGesher VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,13 +41,13 @@ if(MINGW)
     target_link_libraries(opengesher PRIVATE
         d2d1 dwrite windowscodecs winhttp opengl32 ole32 oleaut32 uuid
         shell32 shlwapi comctl32 comdlg32 gdi32 user32 advapi32
-        mfplat mf mfreadwrite mfuuid bthprops winmm psapi
+        mfplat mf mfreadwrite mfuuid bthprops wlanapi iphlpapi ws2_32 winmm psapi
     )
     target_link_options(opengesher PRIVATE -static-libgcc -static-libstdc++ -Wl,--gc-sections -s)
 elseif(MSVC)
     target_link_libraries(opengesher PRIVATE
         d2d1 dwrite windowscodecs winhttp opengl32 ole32 oleaut32 uuid
         shell32 shlwapi comctl32 comdlg32 gdi32 user32 advapi32
-        mfplat mf mfreadwrite mfuuid bthprops winmm psapi
+        mfplat mf mfreadwrite mfuuid bthprops wlanapi iphlpapi ws2_32 winmm psapi
     )
 endif()

@@ -78,7 +78,7 @@ $Libs = @(
     "-ld2d1", "-ldwrite", "-lwindowscodecs", "-lwinhttp", "-lopengl32",
     "-lole32", "-loleaut32", "-luuid", "-lshell32", "-lshlwapi",
     "-lcomctl32", "-lcomdlg32", "-lgdi32", "-luser32", "-ladvapi32",
-    "-lmfplat", "-lmf", "-lmfreadwrite", "-lmfuuid", "-lbthprops", "-lwinmm", "-lpsapi",
+    "-lmfplat", "-lmf", "-lmfreadwrite", "-lmfuuid", "-lbthprops", "-lwlanapi", "-liphlpapi", "-lws2_32", "-lwinmm", "-lpsapi",
     "-static-libgcc", "-static-libstdc++"
 )
 if (-not $Debug) { $Libs += @("-Wl,--gc-sections", "-s") }

@@ -165,13 +165,34 @@ int run_self_tests() {
         db.close();
     }
 
-    // --- Phase 2: Hardware & GMS/microG ---
+    // --- Phase 2: Real Connectivity & Hardware Android APIs (Wi-Fi, BT, Net, Audio, Battery) ---
     {
+        auto net = HardwareBridge::get_network_status();
+        auto bat = HardwareBridge::get_battery_status();
+        auto aud = HardwareBridge::enumerate_audio_outputs();
+        auto bts = HardwareBridge::enumerate_bluetooth_radios();
         auto cams = HardwareBridge::enumerate_cameras();
-        auto bts  = HardwareBridge::enumerate_bluetooth_radios();
-        std::cout << "  [INFO] Detected cameras=" << cams.size() << " bluetooth_radios=" << bts.size() << "\n";
+        std::cout << "  [INFO] Net online=" << net.online << " ip=" << net.ipv4_address
+                  << " | cams=" << cams.size() << " audio=" << aud.size()
+                  << " bt_radios=" << bts.size() << " battery=" << bat.percent << "%\n";
 
         AndroidRuntime rt;
+        auto wifi_mgr = rt.vm().invoke_method("Landroid/content/Context;", "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            {Value::null_val(), Value::from_obj(rt.vm().new_string("wifi"))}, false);
+        auto wifi_st = rt.vm().invoke_method("Landroid/net/wifi/WifiManager;", "getWifiState", "()I", {wifi_mgr}, true);
+        auto bt_adp = rt.vm().invoke_method("Landroid/bluetooth/BluetoothAdapter;", "getDefaultAdapter",
+            "()Landroid/bluetooth/BluetoothAdapter;", {}, false);
+        auto bt_devs = rt.vm().invoke_method("Landroid/bluetooth/BluetoothAdapter;", "getBondedDevices",
+            "()Ljava/util/Set;", {bt_adp}, true);
+        auto bat_mgr = rt.vm().invoke_method("Landroid/content/Context;", "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            {Value::null_val(), Value::from_obj(rt.vm().new_string("batterymanager"))}, false);
+        auto bat_cap = rt.vm().invoke_method("Landroid/os/BatteryManager;", "getIntProperty", "(I)I",
+            {bat_mgr, Value::from_int(4)}, true);
+        check(wifi_st.as_int() == 3 && !bt_devs.is_null() && bat_cap.as_int() >= 0 && bat_cap.as_int() <= 100,
+              "Phase 2: WifiManager, BluetoothAdapter & BatteryManager Windows bridges");
+
         auto gms = rt.vm().invoke_method("Lcom/google/android/gms/common/GoogleApiAvailability;",
                                          "getInstance", "()Lcom/google/android/gms/common/GoogleApiAvailability;", {}, false);
         auto avail = rt.vm().invoke_method("Lcom/google/android/gms/common/GoogleApiAvailability;",
@@ -271,6 +292,34 @@ int main(int argc, char** argv) {
         } else if (arg == "--unregister-apk") {
             ShellIntegration::unregister_apk_association();
             std::cout << "Unregistered .apk association.\n";
+            return 0;
+        } else if (arg == "--hardware") {
+            auto net = HardwareBridge::get_network_status();
+            auto wifi = HardwareBridge::scan_wifi_networks(false);
+            auto bt_r = HardwareBridge::enumerate_bluetooth_radios();
+            auto bt_d = HardwareBridge::enumerate_bluetooth_devices(false);
+            auto cams = HardwareBridge::enumerate_cameras();
+            auto aud  = HardwareBridge::enumerate_audio_outputs();
+            auto bat  = HardwareBridge::get_battery_status();
+            std::cout << "=== OpenGesher Live Hardware & Connectivity Status ===\n"
+                      << "Network:   " << (net.online ? "Online" : "Offline")
+                      << " | Adapter=" << net.adapter_name << " | IP=" << net.ipv4_address
+                      << " | MAC=" << net.mac_address << "\n"
+                      << "Wi-Fi:     SSID=" << (net.ssid.empty() ? "(none/ethernet)" : net.ssid)
+                      << " | Signal=" << net.wifi_signal << "% | Visible APs=" << wifi.size() << "\n"
+                      << "Bluetooth: Radios=" << bt_r.size() << " | Paired Devices=" << bt_d.size() << "\n"
+                      << "Cameras:   " << cams.size() << "\n"
+                      << "Audio:     " << aud.size() << " output(s) | Volume=" << HardwareBridge::get_master_volume_percent() << "%\n"
+                      << "Battery:   " << bat.percent << "% | Charging=" << (bat.charging ? "yes" : "no")
+                      << " | AC=" << (bat.ac_online ? "yes" : "no") << "\n";
+            for (const auto& w : wifi) {
+                std::cout << "  [Wi-Fi] " << (w.connected ? "* " : "  ") << w.ssid
+                          << " (" << w.signal_quality << "%, " << w.auth_algo << ")\n";
+            }
+            for (const auto& b : bt_d) {
+                std::cout << "  [BT]    " << (b.connected ? "* " : "  ") << b.name
+                          << " (" << b.address_or_id << ")\n";
+            }
             return 0;
         } else if (arg == "--info") {
             inspect_only = true;

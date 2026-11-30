@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef OPENGESHER_VERSION
-#define OPENGESHER_VERSION "0.2.0"
+#define OPENGESHER_VERSION "0.3.0"
 #endif
 
 #include <cstdint>

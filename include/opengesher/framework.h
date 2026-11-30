@@ -206,21 +206,80 @@ private:
 };
 
 // ============================================================================
-// Phase 2: Hardware Bridge (Camera, Bluetooth, Clipboard, Audio, Toast)
+// Phase 2: Hardware & Connectivity Bridge (Wi-Fi, Bluetooth, Network, Camera, Audio, Battery)
 // ============================================================================
 struct HardwareDeviceInfo {
     std::string name;
     std::string address_or_id;
     bool available = false;
+    bool connected = false;
+    bool paired = false;
+};
+
+struct WifiNetworkInfo {
+    std::string ssid;
+    int signal_quality = 0; // 0..100%
+    int rssi_dbm = -100;
+    bool secured = false;
+    bool connected = false;
+    std::string auth_algo;
+};
+
+struct NetworkStatusInfo {
+    bool online = false;
+    bool is_wifi = false;
+    bool is_ethernet = false;
+    std::string adapter_name;
+    std::string ssid;
+    int wifi_signal = 0;
+    std::string ipv4_address;
+    std::string mac_address;
+};
+
+struct BatteryStatusInfo {
+    int percent = 100; // 0..100
+    bool charging = false;
+    bool ac_online = true;
+    bool has_battery = false;
+};
+
+struct HardwareBridgeSettings {
+    bool wifi_enabled = true;
+    bool bluetooth_enabled = true;
+    bool camera_enabled = true;
+    bool audio_enabled = true;
+    bool location_enabled = true;
+    bool clipboard_enabled = true;
 };
 
 class HardwareBridge {
 public:
+    // Cameras & Audio
     static std::vector<HardwareDeviceInfo> enumerate_cameras();
+    static std::vector<HardwareDeviceInfo> enumerate_audio_outputs();
+    static int get_master_volume_percent();
+    static void set_master_volume_percent(int pct);
+
+    // Bluetooth (Local Radios + Paired / Nearby Devices)
     static std::vector<HardwareDeviceInfo> enumerate_bluetooth_radios();
+    static std::vector<HardwareDeviceInfo> enumerate_bluetooth_devices(bool active_inquiry = false);
+
+    // Wi-Fi & Network (Real Windows WLAN + IPHelper APIs)
+    static NetworkStatusInfo get_network_status();
+    static std::vector<WifiNetworkInfo> scan_wifi_networks(bool trigger_scan = false);
+
+    // Battery, Clipboard, System Settings Shortcuts
+    static BatteryStatusInfo get_battery_status();
     static std::string get_clipboard_text();
     static void set_clipboard_text(const std::string& text);
     static void play_notification_beep();
+    static void open_windows_settings(const std::string& uri); // e.g. "ms-settings:bluetooth", "ms-settings:network-wifi"
+
+    // Persistent bridge toggle settings
+    static HardwareBridgeSettings& settings();
+    static void load_settings();
+    static void save_settings();
+
     static std::string get_app_data_dir(const std::string& package_name);
 };
 

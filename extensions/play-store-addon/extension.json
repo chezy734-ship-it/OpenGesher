@@ -1,0 +1,8 @@
+{
+  "id": "org.opengesher.ext.playstore",
+  "name": "Google Play / Store Downloader (Optional Extension)",
+  "version": "0.3.0",
+  "optional": true,
+  "description": "Opt-in extension to install Aurora Store (Google Play client) or download APKs by Google Play URL / package ID.",
+  "entry": "Launch_Play_Store_Extension.bat"
+}

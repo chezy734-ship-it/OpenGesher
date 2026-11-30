@@ -2,7 +2,7 @@
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DistDir = Join-Path $Root "dist"
-$StageDir = Join-Path $DistDir "OpenGesher-v0.2.0-win64"
+$StageDir = Join-Path $DistDir "OpenGesher-v0.3.0-win64"
 
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
@@ -35,9 +35,16 @@ pause
 "%~dp0opengesher.exe" "%~dp0samples\OpenGesherDemo.apk"
 "@ | Set-Content -Encoding ASCII (Join-Path $StageDir "Run_Demo_App.bat")
 
-$ZipPath = Join-Path $DistDir "OpenGesher-v0.2.0-win64.zip"
+$ZipPath = Join-Path $DistDir "OpenGesher-v0.3.0-win64.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipPath -CompressionLevel Optimal
 
+# Package OPTIONAL Google Play / Store Extension as a separate opt-in ZIP (NOT inside core!)
+$ExtZipPath = Join-Path $DistDir "OpenGesher-PlayStore-Extension-v0.3.0.zip"
+if (Test-Path $ExtZipPath) { Remove-Item -Force $ExtZipPath }
+Compress-Archive -Path (Join-Path $Root "extensions\play-store-addon\*") -DestinationPath $ExtZipPath -CompressionLevel Optimal
+
 $zipSz = (Get-Item $ZipPath).Length
-Write-Host ("=== Distribution package ready: {0} ({1:N2} MB) ===" -f $ZipPath, ($zipSz / 1MB)) -ForegroundColor Green
+$extSz = (Get-Item $ExtZipPath).Length
+Write-Host ("=== Core package ready:      {0} ({1:N2} MB) ===" -f $ZipPath, ($zipSz / 1MB)) -ForegroundColor Green
+Write-Host ("=== Optional extension ZIP:  {0} ({1:N1} KB) ===" -f $ExtZipPath, ($extSz / 1KB)) -ForegroundColor Cyan

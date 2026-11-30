@@ -9,10 +9,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg?style=for-the-badge)](LICENSE)
 [![Language: C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/chezy734-ship-it/OpenGesher/releases)
-[![Release](https://img.shields.io/badge/Release-v0.2.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0)
-[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.70%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0)
+[![Release](https://img.shields.io/badge/Release-v0.3.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0)
+[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.71%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0)
 
-[⬇️ Download v0.2.0](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0) •
+[⬇️ Download v0.3.0](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0) •
 [🏗️ Architecture](#-architecture) •
 [⚡ Benchmarks](#-measured-performance) •
 [🚀 Quick Start](#-quick-start) •
@@ -86,7 +86,13 @@ flowchart TD
 - **WinHTTP with Native Windows Root Certificates** ([`src/framework/network_winhttp.cpp`](src/framework/network_winhttp.cpp)): Inherits system proxies and root CAs automatically.
 - **Per-App Isolated Persistence** ([`src/framework/storage_sqlite.cpp`](src/framework/storage_sqlite.cpp)): Embedded SQLite-compatible relational engine (`CREATE TABLE`, `INSERT`, `SELECT`, `WHERE`, `DELETE`, `DROP`) and `SharedPreferences` stored under `%LOCALAPPDATA%\OpenGesher\apps\<package>\`.
 - **Microsoft Edge WebView2 COM Bridge** ([`src/framework/webview2_bridge.cpp`](src/framework/webview2_bridge.cpp)): ABI-compatible `ICoreWebView2Environment` / `ICoreWebView2Controller` / `ICoreWebView2` interfaces with dynamic `WebView2Loader.dll` support.
-- **Windows Hardware & Security Bridges** ([`src/framework/hardware_bridge.cpp`](src/framework/hardware_bridge.cpp), [`src/framework/gms_stubs.cpp`](src/framework/gms_stubs.cpp)): Media Foundation camera enumeration (`Camera2`), Windows Bluetooth radios, Windows Clipboard sync, `LocationManager`, `KeyStore`, and `GoogleApiAvailability` / Firebase / microG compatibility stubs.
+- **Windows Connectivity & Hardware Control Panel** ([`src/framework/hardware_bridge.cpp`](src/framework/hardware_bridge.cpp), [`src/platform/launcher_dashboard.cpp`](src/platform/launcher_dashboard.cpp)):
+  - Live **Wi-Fi (`WifiManager`/`WlanApi`)** network scanner, SSID/signal/IPv4 status, and **`ConnectivityManager`**.
+  - Live **Bluetooth (`BluetoothAdapter`/`BluetoothDevice`)** radio & paired device discovery + one-click Windows Bluetooth/Wi-Fi Settings shortcuts.
+  - Live **Camera (`Camera2` / Media Foundation)**, **Audio (`AudioManager` / WinMM volume)**, **Battery (`BatteryManager`)**, **Clipboard**, and persistent per-device ON/OFF privacy switches in the Dashboard.
+- **Modular Opt-In Extension System (`extensions/`)**:
+  - Core `opengesher.exe` ships **100% store-free** by default (ideal for filtered/NetFree/kosher environments).
+  - Interested users can separately download and install **[`OpenGesher-PlayStore-Extension-v0.3.0.zip`](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0)** ([`extensions/play-store-addon/`](extensions/play-store-addon/README.md)) for opt-in Google Play / Aurora Store APK downloads.
 
 ### Phase 3 — Native `.so` (ELF64 / JNI / ARM64) & OpenGL ES
 - **JNI 1.6 Bridge** ([`src/native/jni_bridge.cpp`](src/native/jni_bridge.cpp)): Standard JNI name mangling, `JNIEnv` table, `JNI_OnLoad`, and `System.loadLibrary()` integration.

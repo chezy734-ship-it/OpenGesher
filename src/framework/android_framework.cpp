@@ -881,8 +881,15 @@ void AndroidRuntime::register_android_framework() {
         [](DalvikVM& v, const std::vector<Value>& a) {
             std::string svc = a.size() >= 2 ? v.get_string(a[1].obj) : "";
             if (svc == "layout_inflater") return Value::from_obj(v.new_object("Landroid/view/LayoutInflater;"));
-            if (svc == "window") return Value::from_obj(v.new_object("Landroid/view/WindowManager;"));
-            if (svc == "clipboard") return Value::from_obj(v.new_object("Landroid/content/ClipboardManager;"));
+            if (svc == "window")          return Value::from_obj(v.new_object("Landroid/view/WindowManager;"));
+            if (svc == "clipboard")       return Value::from_obj(v.new_object("Landroid/content/ClipboardManager;"));
+            if (svc == "wifi")            return Value::from_obj(v.new_object("Landroid/net/wifi/WifiManager;"));
+            if (svc == "connectivity")    return Value::from_obj(v.new_object("Landroid/net/ConnectivityManager;"));
+            if (svc == "bluetooth")       return Value::from_obj(v.new_object("Landroid/bluetooth/BluetoothManager;"));
+            if (svc == "audio")           return Value::from_obj(v.new_object("Landroid/media/AudioManager;"));
+            if (svc == "batterymanager")  return Value::from_obj(v.new_object("Landroid/os/BatteryManager;"));
+            if (svc == "camera")          return Value::from_obj(v.new_object("Landroid/hardware/camera2/CameraManager;"));
+            if (svc == "location")        return Value::from_obj(v.new_object("Landroid/location/LocationManager;"));
             return Value::from_obj(v.new_object("Ljava/lang/Object;"));
         });
     vm_.register_native("Landroid/content/Context;", "obtainStyledAttributes", "",
@@ -1269,7 +1276,7 @@ void AndroidRuntime::register_android_framework() {
 
     // LocationManager & CameraManager (Camera2) & KeyStore (AndroidKeyStore)
     vm_.register_native("Landroid/location/LocationManager;", "isProviderEnabled", "(Ljava/lang/String;)Z",
-        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(HardwareBridge::settings().location_enabled); });
     vm_.register_native("Landroid/hardware/camera2/CameraManager;", "getCameraIdList", "()[Ljava/lang/String;",
         [](DalvikVM& v, const std::vector<Value>&) {
             auto cams = HardwareBridge::enumerate_cameras();
@@ -1287,6 +1294,185 @@ void AndroidRuntime::register_android_framework() {
         [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
     vm_.register_native("Ljava/security/KeyStore;", "containsAlias", "(Ljava/lang/String;)Z",
         [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
+
+    // ========================================================================
+    // Real Wi-Fi Manager (android.net.wifi.WifiManager / WifiInfo / ScanResult)
+    // ========================================================================
+    vm_.register_native("Landroid/net/wifi/WifiManager;", "isWifiEnabled", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) {
+            return Value::from_bool(HardwareBridge::settings().wifi_enabled && HardwareBridge::get_network_status().online);
+        });
+    vm_.register_native("Landroid/net/wifi/WifiManager;", "getWifiState", "()I",
+        [](DalvikVM&, const std::vector<Value>&) {
+            return Value::from_int(HardwareBridge::settings().wifi_enabled ? 3 /* WIFI_STATE_ENABLED */ : 1 /* DISABLED */);
+        });
+    vm_.register_native("Landroid/net/wifi/WifiManager;", "startScan", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) {
+            if (!HardwareBridge::settings().wifi_enabled) return Value::from_bool(false);
+            HardwareBridge::scan_wifi_networks(true);
+            return Value::from_bool(true);
+        });
+    vm_.register_native("Landroid/net/wifi/WifiManager;", "getConnectionInfo", "()Landroid/net/wifi/WifiInfo;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto ns = HardwareBridge::get_network_status();
+            auto wi = v.new_object("Landroid/net/wifi/WifiInfo;");
+            wi->set_field("ssid", Value::from_obj(v.new_string("\"" + (ns.ssid.empty() ? ns.adapter_name : ns.ssid) + "\"")));
+            wi->set_field("rssi", Value::from_int(-100 + ns.wifi_signal / 2));
+            wi->set_field("mac", Value::from_obj(v.new_string(ns.mac_address)));
+            wi->set_field("ip", Value::from_obj(v.new_string(ns.ipv4_address)));
+            return Value::from_obj(wi);
+        });
+    vm_.register_native("Landroid/net/wifi/WifiInfo;", "getSSID", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("ssid") : Value::from_obj(v.new_string("<unknown ssid>"));
+        });
+    vm_.register_native("Landroid/net/wifi/WifiInfo;", "getRssi", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("rssi") : Value::from_int(-65);
+        });
+    vm_.register_native("Landroid/net/wifi/WifiInfo;", "getMacAddress", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("mac") : Value::from_obj(v.new_string("02:00:00:00:00:00"));
+        });
+    vm_.register_native("Landroid/net/wifi/WifiInfo;", "getLinkSpeed", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(144); });
+    vm_.register_native("Landroid/net/wifi/WifiManager;", "getScanResults", "()Ljava/util/List;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto list = v.new_object("Ljava/util/ArrayList;");
+            for (const auto& net : HardwareBridge::scan_wifi_networks(false)) {
+                auto sr = v.new_object("Landroid/net/wifi/ScanResult;");
+                sr->set_field("SSID", Value::from_obj(v.new_string(net.ssid)));
+                sr->set_field("level", Value::from_int(net.rssi_dbm));
+                sr->set_field("capabilities", Value::from_obj(v.new_string("[" + net.auth_algo + "]")));
+                list->array_elems.push_back(Value::from_obj(sr));
+            }
+            return Value::from_obj(list);
+        });
+
+    // ========================================================================
+    // Real ConnectivityManager (android.net.ConnectivityManager / NetworkInfo)
+    // ========================================================================
+    vm_.register_native("Landroid/net/ConnectivityManager;", "getActiveNetworkInfo", "()Landroid/net/NetworkInfo;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto ns = HardwareBridge::get_network_status();
+            auto ni = v.new_object("Landroid/net/NetworkInfo;");
+            ni->set_field("connected", Value::from_bool(ns.online));
+            ni->set_field("type", Value::from_int(ns.is_wifi ? 1 : (ns.is_ethernet ? 9 : 1)));
+            ni->set_field("typeName", Value::from_obj(v.new_string(ns.is_wifi ? "WIFI" : "ETHERNET")));
+            return Value::from_obj(ni);
+        });
+    vm_.register_native("Landroid/net/NetworkInfo;", "isConnected", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("connected") : Value::from_bool(false);
+        });
+    vm_.register_native("Landroid/net/NetworkInfo;", "isConnectedOrConnecting", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("connected") : Value::from_bool(false);
+        });
+    vm_.register_native("Landroid/net/NetworkInfo;", "isAvailable", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("connected") : Value::from_bool(false);
+        });
+    vm_.register_native("Landroid/net/NetworkInfo;", "getType", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("type") : Value::from_int(1);
+        });
+    vm_.register_native("Landroid/net/NetworkInfo;", "getTypeName", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("typeName") : Value::from_obj(v.new_string("WIFI"));
+        });
+    vm_.register_native("Landroid/net/ConnectivityManager;", "getActiveNetwork", "()Landroid/net/Network;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return HardwareBridge::get_network_status().online ? Value::from_obj(v.new_object("Landroid/net/Network;")) : Value::null_val();
+        });
+    vm_.register_native("Landroid/net/ConnectivityManager;", "getNetworkCapabilities", "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/net/NetworkCapabilities;")); });
+    vm_.register_native("Landroid/net/NetworkCapabilities;", "hasCapability", "(I)Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(HardwareBridge::get_network_status().online); });
+    vm_.register_native("Landroid/net/NetworkCapabilities;", "hasTransport", "(I)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            auto ns = HardwareBridge::get_network_status();
+            int t = a.size() >= 2 ? a[1].as_int() : 1;
+            if (t == 1) return Value::from_bool(ns.is_wifi || ns.online); // TRANSPORT_WIFI
+            if (t == 3) return Value::from_bool(ns.is_ethernet);          // TRANSPORT_ETHERNET
+            return Value::from_bool(false);
+        });
+
+    // ========================================================================
+    // Real Bluetooth Bridge (BluetoothManager / BluetoothAdapter / BluetoothDevice)
+    // ========================================================================
+    vm_.register_native("Landroid/bluetooth/BluetoothManager;", "getAdapter", "()Landroid/bluetooth/BluetoothAdapter;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/bluetooth/BluetoothAdapter;")); });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "getDefaultAdapter", "()Landroid/bluetooth/BluetoothAdapter;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/bluetooth/BluetoothAdapter;")); });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "isEnabled", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) {
+            return Value::from_bool(HardwareBridge::settings().bluetooth_enabled && !HardwareBridge::enumerate_bluetooth_radios().empty());
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "getName", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto r = HardwareBridge::enumerate_bluetooth_radios();
+            return Value::from_obj(v.new_string(r.empty() ? "OpenGesher PC" : r[0].name));
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "getAddress", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto r = HardwareBridge::enumerate_bluetooth_radios();
+            return Value::from_obj(v.new_string(r.empty() ? "02:00:00:00:00:00" : r[0].address_or_id));
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "getBondedDevices", "()Ljava/util/Set;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto set = v.new_object("Ljava/util/HashSet;");
+            for (const auto& d : HardwareBridge::enumerate_bluetooth_devices(false)) {
+                auto dev = v.new_object("Landroid/bluetooth/BluetoothDevice;");
+                dev->set_field("name", Value::from_obj(v.new_string(d.name)));
+                dev->set_field("address", Value::from_obj(v.new_string(d.address_or_id)));
+                dev->set_field("bondState", Value::from_int(d.paired ? 12 /* BOND_BONDED */ : 10));
+                set->array_elems.push_back(Value::from_obj(dev));
+            }
+            return Value::from_obj(set);
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "startDiscovery", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(HardwareBridge::settings().bluetooth_enabled); });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "cancelDiscovery", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm_.register_native("Landroid/bluetooth/BluetoothDevice;", "getName", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("name") : Value::from_obj(v.new_string(""));
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothDevice;", "getAddress", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("address") : Value::from_obj(v.new_string(""));
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothDevice;", "getBondState", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("bondState") : Value::from_int(10);
+        });
+
+    // ========================================================================
+    // AudioManager, BatteryManager, ClipboardManager (Wired live to Windows!)
+    // ========================================================================
+    vm_.register_native("Landroid/media/AudioManager;", "getStreamMaxVolume", "(I)I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(15); });
+    vm_.register_native("Landroid/media/AudioManager;", "getStreamVolume", "(I)I",
+        [](DalvikVM&, const std::vector<Value>&) {
+            return Value::from_int((HardwareBridge::get_master_volume_percent() * 15 + 50) / 100);
+        });
+    vm_.register_native("Landroid/media/AudioManager;", "setStreamVolume", "(III)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3) HardwareBridge::set_master_volume_percent((a[2].as_int() * 100) / 15);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/os/BatteryManager;", "getIntProperty", "(I)I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(HardwareBridge::get_battery_status().percent); });
+    vm_.register_native("Landroid/os/BatteryManager;", "isCharging", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(HardwareBridge::get_battery_status().charging); });
+    vm_.register_native("Landroid/content/ClipboardManager;", "getText", "()Ljava/lang/CharSequence;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_string(HardwareBridge::get_clipboard_text())); });
+    vm_.register_native("Landroid/content/ClipboardManager;", "setText", "(Ljava/lang/CharSequence;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2) HardwareBridge::set_clipboard_text(v.to_string(a[1]));
+            return Value::null_val();
+        });
 
     // Graphics Typeface & Color
     auto def_tf = vm_.new_object("Landroid/graphics/Typeface;");

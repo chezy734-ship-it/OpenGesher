@@ -1,77 +1,208 @@
-# OpenGesher
+<div align="center">
 
-**OpenGesher** is a free, open-source (MIT), single-process Android APK compatibility runtime for Windows — inspired by the community vision of running `.apk` apps natively on Windows **without a heavy emulator or virtual machine**.
+# 🌉 OpenGesher
 
-## Architecture (All 3 Phases Implemented)
+### Single-Process, Zero-Emulator Android APK Compatibility Runtime for Windows
 
-### Phase 1 — Core Single-Process Runtime
-- **APK / ZIP Loader** (`src/apk/zip_reader.cpp`, `apk_package.cpp`): Reads `.apk` archives directly into memory using `zlib`.
-- **Binary AXML & ARSC Resource Parsers** (`src/apk/axml_parser.cpp`, `arsc_parser.cpp`): Parses Android binary `AndroidManifest.xml`, `res/layout/*.xml`, and `resources.arsc` (strings, colors, dimensions, drawables, IDs).
-- **Dalvik DEX Parser & Bytecode VM** (`src/dex/dex_file.cpp`, `src/vm/dalvik_vm.cpp`, `java_stdlib.cpp`): Multi-DEX loader and register-based Dalvik VM (opcodes `0x00..0xE2`, `try/catch` unwinding, monitors, arrays, Java stdlib).
-- **Android View System & Direct2D UI** (`src/framework/view_system.cpp`, `layout_inflater.cpp`, `src/platform/d2d_renderer.cpp`): Native Windows HWND with hardware-accelerated Direct2D + DirectWrite (full Hebrew/RTL text support) and WIC image decoding.
+**חינם, קוד פתוח (MIT), קל משקל ומותאם גם למחשבים חלשים — ללא אימולטור וללא מכונה וירטואלית**
 
-### Phase 2 — Real-World App Services
-- **WinHTTP Networking with Windows Root Certificates** (`src/framework/network_winhttp.cpp`): Uses Windows' native TLS trust store and proxy settings out of the box (seamless compatibility with internet filters such as NetFree).
-- **Embedded SQLite-Compatible Database & SharedPreferences** (`src/framework/storage_sqlite.cpp`): Per-app isolated persistence under `%LOCALAPPDATA%\OpenGesher\apps\<package>`.
-- **Microsoft Edge WebView2 Bridge** (`src/framework/webview2_bridge.cpp`): Detects and binds `android.webkit.WebView` to Windows WebView2.
-- **Native Hardware Bridges** (`src/framework/hardware_bridge.cpp`): Windows Media Foundation camera enumeration, Windows Bluetooth radio enumeration, Windows clipboard sync.
-- **Google Play Services / microG Compatibility Stubs** (`src/framework/gms_stubs.cpp`): Safe compatibility shims for `GoogleApiAvailability`, `FirebaseApp`, `FirebaseAnalytics`, and `Tasks`.
+[![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg?style=for-the-badge)](LICENSE)
+[![Language: C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
+[![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/chezy734-ship-it/OpenGesher/releases)
+[![Release](https://img.shields.io/badge/Release-v0.2.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0)
+[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.70%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0)
 
-### Phase 3 — Native `.so` (ELF64 / JNI / ARM64) & OpenGL ES
-- **JNI 1.6 Bridge** (`src/native/jni_bridge.cpp`): Standard JNI name mangling, `JNIEnv` function table, `JNI_OnLoad`, and `System.loadLibrary()` integration.
-- **ELF64 Loader + SysV-to-Win64 ABI Trampoline** (`src/native/elf_loader.cpp`): Loads Linux `x86_64` and `arm64-v8a` `.so` libraries directly in-process and resolves dynamic relocations.
-- **In-Process ARM64 (AArch64) Execution Engine** (`src/native/arm64_engine.cpp`): Executes `arm64-v8a` native JNI functions inside the same Windows process without a VM.
-- **Bionic / Android NDK Symbol Shims** (`src/native/bionic_shims.cpp`): Bridges `liblog`, `libc`, `libm`, and `libdl` calls to native Windows implementations.
-- **OpenGL ES Bridge** (`src/native/gles_bridge.cpp`): Bridges `GLSurfaceView`/GLES to Windows WGL (with automatic ANGLE `libEGL.dll` detection).
+[⬇️ Download v0.2.0](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0) •
+[🏗️ Architecture](#-architecture) •
+[⚡ Benchmarks](#-measured-performance) •
+[🚀 Quick Start](#-quick-start) •
+[🗺️ Roadmap](#️-roadmap) •
+[🇮🇱 עברית](#-בקצרה-בעברית)
 
-## Measured Performance (Low-Spec PC Optimized)
+</div>
 
-OpenGesher is specifically engineered to run smoothly on **weak / low-end Windows PCs** (2-4 GB RAM, older CPUs, integrated GPUs):
+---
 
-| APK Tested | Type | Startup Time | Working Set RAM | Binary / Dependencies |
-|---|---|---:|---:|---|
-| `OpenGesherDemo.apk` | Dalvik + ARM64 ELF `.so` JNI + Layout | **1 ms** | **9.24 MB** | Single `1.84 MB` `.exe` |
-| `org.billthefarmer.editor` (F-Droid) | Real Android SDK Text Editor | **7 ms** | **11.87 MB** | 0 external DLLs |
-| `org.billthefarmer.notes` (F-Droid) | Real Markdown Notes + CommonMark + WebView | **11 ms** | **12.91 MB** | 0% Idle CPU |
-| `com.darkempire78.opencalculator` (F-Droid) | Modern Kotlin + AndroidX (5,474 resources, 1,495 classes) | **35 ms** | **20.5 MB** | Streaming ZIP + Lazy DEX |
+## ✨ What is OpenGesher?
 
-### Lightweight Design Highlights
-- **Streaming File-Backed ZIP Reader**: Never loads full APK archives into RAM — only indexes the Central Directory (~10 KB) and reads entries on demand.
-- **Lazy DEX Class & Bytecode Loading**: Only materializes classes and `code_item`s actually executed at runtime.
-- **Compact VM Objects**: Lazily allocates per-object monitor mutexes only when `monitor-enter` is used.
-- **0.0% Idle CPU & Cached DirectWrite Fonts**: Event-driven Win32/Direct2D rendering (zero polling timers when idle), cached `IDWriteTextFormat` instances, bounded WIC bitmap cache, and automatic Working Set RAM trimming after startup & minimize.
+**OpenGesher** is a free, open-source (**MIT**) Android compatibility layer for Windows written from scratch in native **C++20**.
 
-## Building (Windows x64)
+Instead of booting a heavy virtual machine, Linux kernel, and full Android OS in the background (like BlueStacks, Nox, or WSA), OpenGesher loads an `.apk` file directly inside **one single Windows process** (`opengesher.exe`) and translates Android bytecode, layouts, networking, storage, graphics, and native `.so` calls directly into native Windows APIs.
 
-```powershell
-# Compile with MinGW-w64 g++ (C++20) and run all self-tests:
-.\build.ps1 -RunTests
+### OpenGesher vs. Traditional Android Emulators
+
+| Feature | 🌉 OpenGesher | 🖥️ Traditional Emulators (BlueStacks / WSA) |
+|---|---|---|
+| **Architecture** | Single native Windows process (translation layer) | Full Virtual Machine + Linux Kernel + Android OS |
+| **Download / Binary Size** | **0.70 MB ZIP** (`1.86 MB` standalone `.exe`, 0 external DLLs) | 500 MB – 2 GB+ |
+| **Startup Time** | **1 ms – 40 ms** | 15 – 45 seconds |
+| **RAM Usage (Headless / Active)** | **10 – 52 MB** | 1,500 – 4,000 MB+ |
+| **Idle CPU Usage** | **0.0%** (event-driven Win32/Direct2D rendering) | 3% – 15% constant background VM overhead |
+| **TLS / Internet Filters** | Native **Windows Root CA Certificates** via WinHTTP (NetFree / corporate proxy friendly) | Separate Android cert store (often breaks on filtered networks) |
+| **Low-Spec PC Friendly** | Designed for 2–4 GB RAM PCs & integrated GPUs | Requires virtualization (VT-x/Hyper-V) & 8–16 GB RAM |
+| **License & Pricing** | **100% Free & Open Source (MIT)** | Closed-source / ads / paid tiers |
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart TD
+    APK["📦 Android .apk Archive"] --> ZIP["Streaming File-Backed ZIP Reader<br/>(Zero full-file RAM load)"]
+    ZIP --> AXML["AXML & ARSC Parsers<br/>(Manifest, Layouts, Resources)"]
+    ZIP --> DEX["Lazy DEX Loader<br/>(Multi-DEX, on-demand bytecode)"]
+    ZIP --> ELF["ELF64 Loader<br/>(x86_64 & arm64-v8a .so)"]
+
+    DEX --> VM["⚙️ Dalvik Register VM + Java Stdlib"]
+    AXML --> INFLATER["📐 LayoutInflater & ViewNode Tree<br/>(ViewBinding, AppCompat, TableLayout, include)"]
+
+    VM <--> FW["🧩 Android Framework Shims<br/>(Activity, Context, SharedPrefs, SQLite, GMS/microG)"]
+    FW --> INFLATER
+    INFLATER --> D2D["🎨 Direct2D / DirectWrite / WIC<br/>(Hardware GPU + WARP fallback, full Hebrew/RTL)"]
+
+    FW --> NET["🌐 WinHTTP (Windows Root Certs)"]
+    FW --> WV2["🧭 Edge WebView2 COM Bridge"]
+    FW --> HW["📷 Media Foundation / Bluetooth / Clipboard / DPAPI"]
+
+    VM <--> JNI["🔗 JNI 1.6 Bridge"]
+    JNI <--> ELF
+    ELF --> X64["x86_64 SysV ↔ Win64 Trampoline"]
+    ELF --> ARM64["In-Process ARM64 Engine<br/>(Integer + FP V0..V31)"]
+    ELF <--> BIONIC["Bionic / POSIX-to-Win32 Shims<br/>(mmap, TlsAlloc, clock_gettime, liblog)"]
+    FW --> GLES["🎮 ANGLE (D3D11) / WGL OpenGL ES"]
 ```
 
-Or with CMake + Visual Studio 2022:
+---
+
+## 🧩 Implemented Capabilities (Phases 1 – 3)
+
+### Phase 1 — Core Single-Process Runtime
+- **Streaming ZIP & RFC 1951 DEFLATE** ([`src/apk/zip_reader.cpp`](src/apk/zip_reader.cpp)): Zero external dependencies; indexes only the Central Directory and reads entries on demand.
+- **Binary AXML & `resources.arsc` Parsers** ([`src/apk/axml_parser.cpp`](src/apk/axml_parser.cpp), [`src/apk/arsc_parser.cpp`](src/apk/arsc_parser.cpp)): Full binary XML & resource table resolution (strings, colors, dimensions, IDs, styles, arrays, shortened `aapt2` paths).
+- **Lazy Multi-DEX Parser & Dalvik VM** ([`src/dex/dex_file.cpp`](src/dex/dex_file.cpp), [`src/vm/dalvik_vm.cpp`](src/vm/dalvik_vm.cpp), [`src/vm/java_stdlib.cpp`](src/vm/java_stdlib.cpp)): Opcodes `0x00..0xE2`, `try/catch` unwinding, transitive interface checks, lazy monitor allocation, Java stdlib (`Enum`, `WeakReference`, `Pattern`/`Matcher`, type-preserving `HashMap`, `Collections`, `concurrent`, `DecimalFormatSymbols`, `Locale`).
+- **View System, AppCompat & Direct2D UI** ([`src/framework/view_system.cpp`](src/framework/view_system.cpp), [`src/framework/layout_inflater.cpp`](src/framework/layout_inflater.cpp), [`src/platform/d2d_renderer.cpp`](src/platform/d2d_renderer.cpp)): Supports `ViewBinding`, `<include>`, `TableLayout`/`TableRow`, custom `View` subclasses, `TypedArray` theme resolution, cached `IDWriteTextFormat`, full Hebrew/RTL text shaping, WIC bitmaps, and floating `Toast` overlays.
+
+### Phase 2 — Real-World App Services
+- **WinHTTP with Native Windows Root Certificates** ([`src/framework/network_winhttp.cpp`](src/framework/network_winhttp.cpp)): Inherits system proxies and root CAs automatically.
+- **Per-App Isolated Persistence** ([`src/framework/storage_sqlite.cpp`](src/framework/storage_sqlite.cpp)): Embedded SQLite-compatible relational engine (`CREATE TABLE`, `INSERT`, `SELECT`, `WHERE`, `DELETE`, `DROP`) and `SharedPreferences` stored under `%LOCALAPPDATA%\OpenGesher\apps\<package>\`.
+- **Microsoft Edge WebView2 COM Bridge** ([`src/framework/webview2_bridge.cpp`](src/framework/webview2_bridge.cpp)): ABI-compatible `ICoreWebView2Environment` / `ICoreWebView2Controller` / `ICoreWebView2` interfaces with dynamic `WebView2Loader.dll` support.
+- **Windows Hardware & Security Bridges** ([`src/framework/hardware_bridge.cpp`](src/framework/hardware_bridge.cpp), [`src/framework/gms_stubs.cpp`](src/framework/gms_stubs.cpp)): Media Foundation camera enumeration (`Camera2`), Windows Bluetooth radios, Windows Clipboard sync, `LocationManager`, `KeyStore`, and `GoogleApiAvailability` / Firebase / microG compatibility stubs.
+
+### Phase 3 — Native `.so` (ELF64 / JNI / ARM64) & OpenGL ES
+- **JNI 1.6 Bridge** ([`src/native/jni_bridge.cpp`](src/native/jni_bridge.cpp)): Standard JNI name mangling, `JNIEnv` table, `JNI_OnLoad`, and `System.loadLibrary()` integration.
+- **ELF64 Loader + x86_64 SysV ↔ Win64 ABI Trampoline** ([`src/native/elf_loader.cpp`](src/native/elf_loader.cpp)): Maps `PT_LOAD` segments, applies dynamic relocations, and runs Linux `x86_64` `.so` functions natively on Windows x64.
+- **In-Process ARM64 (AArch64) Engine** ([`src/native/arm64_engine.cpp`](src/native/arm64_engine.cpp)): Executes `arm64-v8a` native code directly in-process (integer ALU, `SDIV`/`UDIV`, shifts, `CSEL`/`CSINC`, branches, `LDP`/`STP`, and 32 scalar FP registers `V0..V31` with `FADD`/`FSUB`/`FMUL`/`FDIV`/`SCVTF`/`FCVTZS`).
+- **Bionic / POSIX-to-Win32 Shims** ([`src/native/bionic_shims.cpp`](src/native/bionic_shims.cpp)): Bridges `__android_log_*`, `android_get_device_api_level`, `mmap`/`munmap` (`VirtualAlloc`), `pthread_key_*` (`TlsAlloc`), `clock_gettime`, `getpid`/`gettid`, `sysconf`, `dlopen`/`dlsym`, math, and stdio.
+- **ANGLE / WGL OpenGL ES Bridge** ([`src/native/gles_bridge.cpp`](src/native/gles_bridge.cpp)): Dynamically loads ANGLE (`libEGL.dll` + `libGLESv2.dll` for D3D11 GLES) when placed beside `opengesher.exe`, falling back seamlessly to Windows WGL OpenGL, wired to `android.opengl.GLES20`.
+
+---
+
+## ⚡ Measured Performance
+
+All measurements below were captured on Windows x64 with the stripped `v0.2.0` release binary (**`1.86 MB`**, zero compiler warnings, **12/12** self-tests passing):
+
+| APK Tested | APK Size | Startup Time | Working Set RAM | Dalvik Instructions | Result |
+|---|---:|---:|---:|---:|---|
+| `samples/OpenGesherDemo.apk` *(Dalvik + ARM64 `.so` JNI + Layout + Toast)* | 2.4 KB | **1 ms** | **9.96 MB** | 24 | ✅ Full pass (0 exceptions, live GUI: 52.6 MB) |
+| `org.billthefarmer.editor` *(Real F-Droid Android SDK Text Editor)* | 269 KB | **9 ms** | **11.87 MB** | 413 | ✅ Full pass (0 exceptions, real layout inflated) |
+| `org.billthefarmer.notes` *(Real F-Droid Markdown Notes + CommonMark + WebView)* | 242 KB | **10 ms** | **12.89 MB** | 4,165 | ✅ Full pass (0 exceptions, real layout inflated) |
+| `com.darkempire78.opencalculator` *(Real F-Droid Kotlin + AndroidX + Material3)* | 2.36 MB | **37 ms** | **21.85 MB** | 16,299 | 🟡 Full `AppCompat` + `ActivityMainBinding` + 40+ calculator buttons inflated |
+| `app.organicmaps` *(Heavy Navigation APK: 8,242 resources, 2 DEX, 4 `.so`)* | 65.6 MB | **138 ms** | **51.98 MB** | 98 | 🟠 Lazy-indexed 7,286 classes without crash; heavy native C++ map engine pending v0.3+ |
+
+---
+
+## 🚀 Quick Start
+
+### Option 1: Download Pre-Built Portable Release
+1. Download **`OpenGesher-v0.2.0-win64.zip`** (`0.70 MB`) from [GitHub Releases](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0).
+2. Extract anywhere and run **`opengesher.exe`** to open the Launcher Dashboard (drag & drop any `.apk` onto the window!).
+3. *(Optional)* Run **`Register_APK_DoubleClick.bat`** (no Administrator privileges needed) to open `.apk` files directly by double-clicking in Windows Explorer.
+
+### Option 2: Command-Line Interface
+```powershell
+# Launch the interactive Dashboard
+.\opengesher.exe
+
+# Run any APK directly in a single Windows process
+.\opengesher.exe path\to\app.apk
+
+# Inspect an APK's Manifest, resources, DEX files, and native .so libraries
+.\opengesher.exe --info path\to\app.apk
+
+# Run headless lifecycle & performance benchmark (CI / diagnostics)
+.\opengesher.exe --headless path\to\app.apk
+
+# Register / unregister .apk double-click association (HKCU, no admin required)
+.\opengesher.exe --register-apk
+.\opengesher.exe --unregister-apk
+
+# Run the built-in 12-test 3-phase verification suite
+.\opengesher.exe --self-test
+```
+
+### App Data Storage
+Each app gets its own isolated persistent directory on disk:
+```text
+%LOCALAPPDATA%\OpenGesher\apps\<package_name>\
+├── shared_prefs\   # SharedPreferences XML persistence
+├── databases\      # Embedded SQLite databases
+├── files\          # Internal app files
+├── cache\          # App cache
+└── sdcard\         # Emulated external storage
+```
+
+---
+
+## 🛠️ Building from Source
+
+### MinGW-w64 (GCC 13+, C++20) — Zero External Dependencies
+```powershell
+# Compile optimized standalone binary and run all 12 self-tests
+.\build.ps1 -RunTests
+
+# Build full portable distribution archive under dist/
+.\package_release.ps1
+```
+
+### CMake + Visual Studio 2022
 ```powershell
 cmake -B build
 cmake --build build --config Release
 ```
 
-## Usage
-
+### Regenerating the End-to-End Demo APK
 ```powershell
-# Open Launcher Dashboard (drag & drop APKs, register .apk double-click):
-.\build\opengesher.exe
-
-# Run any APK directly in a single process:
-.\build\opengesher.exe path\to\app.apk
-
-# Register .apk double-click association (no admin required):
-.\build\opengesher.exe --register-apk
-
-# Inspect an APK's manifest, DEX, and native libraries:
-.\build\opengesher.exe --info path\to\app.apk
-
-# Run the built-in 3-phase self-test suite:
-.\build\opengesher.exe --self-test
+python tools\generate_sample_apk.py
+.\build\opengesher.exe samples\OpenGesherDemo.apk
 ```
 
-## License
-MIT License — free and open for everyone.
+---
+
+## 🗺️ Roadmap & Honest Compatibility Status
+
+OpenGesher is currently at **v0.2.0** — a clean, fast, working foundation capable of running lightweight/medium Android apps and inflating modern AndroidX/ViewBinding layouts. Heavy commercial apps (such as Waze, 3D games, or Israeli banking apps with Play Integrity / anti-tamper shields) are **not yet supported** and represent the focus of upcoming milestones:
+
+- [ ] **v0.3.0**: Load real AOSP `framework.jar` bytecode classes + expand `AppCompat`/`Material3`/`RecyclerView`/`FragmentManager` + `ConstraintLayout` constraint solver.
+- [ ] **v0.4.0**: High-speed ARM64 JIT with full NEON SIMD (e.g. `Dynarmic` backend) + expanded POSIX/Bionic layer (`pthread_create`, `epoll`, Winsock2 sockets, `futex`, `Conscrypt`/BoringSSL).
+- [ ] **v0.5.0**: Full Skia `Canvas` backend + bundled ANGLE (`libEGL.dll`/`libGLESv2.dll`) + `WebView2Loader.dll` + live Camera2 preview & Windows Location API.
+- [ ] **v0.6.0**: `microG` integration, Android Keystore (Windows CNG/DPAPI), desktop app shortcuts with extracted APK icons, and an in-app Logcat viewer.
+
+---
+
+## 🇮🇱 בקצרה בעברית
+
+**OpenGesher** הוא פרויקט קוד פתוח (רישיון MIT) שמאפשר להריץ קובצי `.apk` של אנדרואיד ישירות על Windows **בתהליך יחיד וקל משקל** — ללא אימולטור כבד, ללא מכונה וירטואלית וללא תלות חיצונית.
+
+- **קל במיוחד למחשבים חלשים**: קובץ הרצה יחיד של **1.86 MB**, צריכת זיכרון של **10–52 MB** בלבד, עלייה תוך מילישניות ו-**0% CPU** במנוחה.
+- **תואם לסינונים (כגון נטפרי)**: משתמש בתעודות האבטחה המקוריות של Windows דרך `WinHTTP`.
+- **שמירת נתונים מקומית**: כל אפליקציה שומרת את ההגדרות ומסדי הנתונים שלה תחת `%LOCALAPPDATA%\OpenGesher\apps\<package>`.
+- **פתיחה בלחיצה כפולה**: הפעלה חד-פעמית של `Register_APK_DoubleClick.bat` משייכת קובצי `.apk` ישירות ל-`opengesher.exe` (ללא צורך בהרשאות מנהל).
+- **הורדה מוכנה**: בעמוד ה-[Releases](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0).
+
+---
+
+## 🤝 Contributing & License
+
+Pull requests, bug reports, APK compatibility traces (`opengesher.exe --headless --verbose app.apk`), and framework shims are warmly welcome!
+
+Licensed under the [MIT License](LICENSE) — free for everyone, forever.

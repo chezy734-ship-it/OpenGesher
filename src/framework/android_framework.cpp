@@ -268,7 +268,7 @@ std::string AndroidRuntime::active_toast() const {
 }
 
 std::string AndroidRuntime::app_title() const {
-    return apk_.manifest().app_label.empty() ? "OpenGesher" : apk_.manifest().app_label;
+    return apk_.manifest().app_label.empty() ? "ShvungUp" : apk_.manifest().app_label;
 }
 
 std::shared_ptr<SharedPrefsStore> AndroidRuntime::get_shared_prefs(const std::string& name) {
@@ -821,10 +821,10 @@ void AndroidRuntime::register_android_framework() {
     // Build / SystemClock / Environment
     vm_.set_static_field("Landroid/os/Build$VERSION;", "SDK_INT", Value::from_int(33));
     vm_.set_static_field("Landroid/os/Build$VERSION;", "RELEASE", Value::from_obj(vm_.new_string("13")));
-    vm_.set_static_field("Landroid/os/Build;", "MODEL", Value::from_obj(vm_.new_string("OpenGesher Windows")));
-    vm_.set_static_field("Landroid/os/Build;", "MANUFACTURER", Value::from_obj(vm_.new_string("OpenGesher")));
-    vm_.set_static_field("Landroid/os/Build;", "BRAND", Value::from_obj(vm_.new_string("OpenGesher")));
-    vm_.set_static_field("Landroid/os/Build;", "DEVICE", Value::from_obj(vm_.new_string("opengesher")));
+    vm_.set_static_field("Landroid/os/Build;", "MODEL", Value::from_obj(vm_.new_string("ShvungUp Windows")));
+    vm_.set_static_field("Landroid/os/Build;", "MANUFACTURER", Value::from_obj(vm_.new_string("ShvungUp")));
+    vm_.set_static_field("Landroid/os/Build;", "BRAND", Value::from_obj(vm_.new_string("ShvungUp")));
+    vm_.set_static_field("Landroid/os/Build;", "DEVICE", Value::from_obj(vm_.new_string("shvungup")));
     vm_.register_native("Landroid/os/SystemClock;", "uptimeMillis", "()J",
         [](DalvikVM&, const std::vector<Value>&) {
             return Value::from_long(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1412,7 +1412,7 @@ void AndroidRuntime::register_android_framework() {
     vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "getName", "()Ljava/lang/String;",
         [](DalvikVM& v, const std::vector<Value>&) {
             auto r = HardwareBridge::enumerate_bluetooth_radios();
-            return Value::from_obj(v.new_string(r.empty() ? "OpenGesher PC" : r[0].name));
+            return Value::from_obj(v.new_string(r.empty() ? "ShvungUp PC" : r[0].name));
         });
     vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "getAddress", "()Ljava/lang/String;",
         [](DalvikVM& v, const std::vector<Value>&) {

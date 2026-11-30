@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generates a real, valid Android APK (samples/OpenGesherDemo.apk) containing:
+Generates a real, valid Android APK (samples/ShvungUpDemo.apk) containing:
   - AndroidManifest.xml (Deflate-compressed)
   - resources.arsc (binary Android Resource Table)
   - res/layout/activity_main.xml
@@ -63,10 +63,10 @@ def build_arsc() -> bytes:
     # Package 0x7f:
     #   type 1 ("layout"): entry 0 -> 0x7f010000 = "res/layout/activity_main.xml"
     #   type 2 ("id"):     entry 0 -> 0x7f020000 = "status_text"
-    #   type 3 ("string"): entry 0 -> 0x7f030000 = "OpenGesher Demo"
+    #   type 3 ("string"): entry 0 -> 0x7f030000 = "ShvungUp Demo"
     global_pool = build_res_string_pool([
         "res/layout/activity_main.xml",
-        "OpenGesher Demo",
+        "ShvungUp Demo",
         "status_text",
     ])
     type_pool = build_res_string_pool(["layout", "id", "string"])
@@ -94,7 +94,7 @@ def build_arsc() -> bytes:
     pkg_body = type_pool + key_pool + t1 + t2 + t3
     pkg_size = pkg_hdr_size + len(pkg_body)
 
-    pkg_name_u16 = "org.opengesher.demo".encode("utf-16le")
+    pkg_name_u16 = "org.shvungup.demo".encode("utf-16le")
     pkg_name_padded = pkg_name_u16 + b"\x00" * (256 - len(pkg_name_u16))
     pkg_hdr = (
         struct.pack("<HHII", 0x0200, pkg_hdr_size, pkg_size, 0x7F)
@@ -110,9 +110,9 @@ def build_arsc() -> bytes:
 
 def build_arm64_so() -> bytes:
     # AArch64 machine code for:
-    # int Java_org_opengesher_demo_MainActivity_nativeCompute(JNIEnv* x0, jobject x1, int w2, int w3)
+    # int Java_org_shvungup_demo_MainActivity_nativeCompute(JNIEnv* x0, jobject x1, int w2, int w3)
     #   return w2 * w3 + 10;   (6 * 7 + 10 = 52)
-    sym_name = b"Java_org_opengesher_demo_MainActivity_nativeCompute"
+    sym_name = b"Java_org_shvungup_demo_MainActivity_nativeCompute"
     code = struct.pack("<III", 0x1B037C40, 0x11002800, 0xD65F03C0)
 
     buf = bytearray(0x400)
@@ -146,7 +146,7 @@ def build_arm64_so() -> bytes:
 def build_classes_dex() -> bytes:
     """
     Generates a real valid DEX 035 file defining:
-      public class org.opengesher.demo.MainActivity extends android.app.Activity {
+      public class org.shvungup.demo.MainActivity extends android.app.Activity {
           public static native int nativeCompute(int a, int b);
           public void onCreate(Bundle savedInstanceState) {
               System.loadLibrary("demo");
@@ -156,7 +156,7 @@ def build_classes_dex() -> bytes:
               sb.append(val);
               TextView tv = (TextView) findViewById(0x7f020000);
               tv.setText(sb.toString());
-              Toast.makeText(this, "OpenGesher: 3 Phases Active!", 0).show();
+              Toast.makeText(this, "ShvungUp: 3 Phases Active!", 0).show();
           }
       }
     """
@@ -179,13 +179,13 @@ def build_classes_dex() -> bytes:
         "Ljava/lang/String;",
         "Ljava/lang/StringBuilder;",
         "Ljava/lang/System;",
-        "Lorg/opengesher/demo/MainActivity;",
+        "Lorg/shvungup/demo/MainActivity;",
         "V",
         "VL",
         "VLI",
         "VI",
         "ARM64 Native JNI Result = ",
-        "OpenGesher: 3 Phases Active!",
+        "ShvungUp: 3 Phases Active!",
         "append",
         "demo",
         "findViewById",
@@ -213,7 +213,7 @@ def build_classes_dex() -> bytes:
         "Ljava/lang/String;",
         "Ljava/lang/StringBuilder;",
         "Ljava/lang/System;",
-        "Lorg/opengesher/demo/MainActivity;",
+        "Lorg/shvungup/demo/MainActivity;",
         "V",
     ]
     type_idx = {t: i for i, t in enumerate(types)}
@@ -243,8 +243,8 @@ def build_classes_dex() -> bytes:
         ("Ljava/lang/StringBuilder;",           7, "append"),          # 6
         ("Ljava/lang/StringBuilder;",           5, "toString"),        # 7
         ("Ljava/lang/System;",                  4, "loadLibrary"),     # 8
-        ("Lorg/opengesher/demo/MainActivity;",  8, "nativeCompute"),   # 9  (direct, native)
-        ("Lorg/opengesher/demo/MainActivity;",  2, "onCreate"),        # 10 (virtual)
+        ("Lorg/shvungup/demo/MainActivity;",  8, "nativeCompute"),   # 9  (direct, native)
+        ("Lorg/shvungup/demo/MainActivity;",  2, "onCreate"),        # 10 (virtual)
     ]
 
     # Dalvik bytecode for MainActivity.onCreate(Bundle)
@@ -290,8 +290,8 @@ def build_classes_dex() -> bytes:
         # invoke-virtual {v2, v1}, TextView.setText(CharSequence)V (method 2)
         0x206E, 2, 0x0012,
 
-        # const-string v0, "OpenGesher: 3 Phases Active!"
-        0x001A, str_idx["OpenGesher: 3 Phases Active!"],
+        # const-string v0, "ShvungUp: 3 Phases Active!"
+        0x001A, str_idx["ShvungUp: 3 Phases Active!"],
         # const/4 v1, 0
         0x0112,
         # invoke-static {v4, v0, v1}, Toast.makeText(Context, CharSequence, I)Toast (method 3)
@@ -375,7 +375,7 @@ def build_classes_dex() -> bytes:
     )
     class_def = struct.pack(
         "<IIIIIIII",
-        type_idx["Lorg/opengesher/demo/MainActivity;"],
+        type_idx["Lorg/shvungup/demo/MainActivity;"],
         0x1,  # ACC_PUBLIC
         type_idx["Landroid/app/Activity;"],
         0,    # interfaces_off
@@ -412,13 +412,13 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out_dir = os.path.join(root, "samples")
     os.makedirs(out_dir, exist_ok=True)
-    apk_path = os.path.join(out_dir, "OpenGesherDemo.apk")
+    apk_path = os.path.join(out_dir, "ShvungUpDemo.apk")
 
     manifest_xml = """<?xml version="1.0" encoding="utf-8"?>
-<manifest package="org.opengesher.demo" versionCode="1" versionName="1.0">
+<manifest package="org.shvungup.demo" versionCode="1" versionName="1.0">
     <uses-sdk minSdkVersion="21" targetSdkVersion="34" />
-    <application label="OpenGesher Demo - שלום עולם">
-        <activity name=".MainActivity" label="OpenGesher Demo">
+    <application label="ShvungUp Demo - שלום עולם">
+        <activity name=".MainActivity" label="ShvungUp Demo">
             <intent-filter>
                 <action name="android.intent.action.MAIN" />
                 <category name="android.intent.category.LAUNCHER" />
@@ -430,7 +430,7 @@ def main():
 
     layout_xml = """<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout orientation="vertical" layout_width="match_parent" layout_height="match_parent" background="#FFF8FAFC" padding="20dp">
-    <TextView layout_width="match_parent" layout_height="wrap_content" text="OpenGesher Demo App" textSize="24sp" textStyle="bold" textColor="#FF0F172A" />
+    <TextView layout_width="match_parent" layout_height="wrap_content" text="ShvungUp Demo App" textSize="24sp" textStyle="bold" textColor="#FF0F172A" />
     <TextView id="@id/status_text" layout_width="match_parent" layout_height="wrap_content" text="Loading..." textSize="16sp" textColor="#FF2563EB" layout_marginTop="12dp" />
     <EditText layout_width="match_parent" layout_height="wrap_content" hint="הקלד כאן טקסט בעברית או באנגלית..." layout_marginTop="16dp" />
     <CheckBox layout_width="wrap_content" layout_height="wrap_content" text="Single-process Windows Runtime" layout_marginTop="12dp" />

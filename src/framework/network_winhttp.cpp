@@ -26,7 +26,7 @@ HttpResponse WinHttpBridge::request(const std::string& method,
     }
 
     // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY automatically uses Windows proxy & TLS root certificates!
-    HINTERNET hSession = WinHttpOpen(L"OpenGesher/0.1 (Android 13; Windows)",
+    HINTERNET hSession = WinHttpOpen(L"ShvungUp/0.1 (Android 13; Windows)",
                                      WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {

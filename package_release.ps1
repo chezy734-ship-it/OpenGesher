@@ -1,8 +1,8 @@
-# Packages OpenGesher into a clean, portable distribution archive in dist/
+# Packages ShvungUp into a clean, portable distribution archive in dist/
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DistDir = Join-Path $Root "dist"
-$StageDir = Join-Path $DistDir "OpenGesher-v0.3.0-win64"
+$StageDir = Join-Path $DistDir "ShvungUp-v0.3.0-win64"
 
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
@@ -12,35 +12,35 @@ New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "samples") | Out-
 & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "build.ps1") -RunTests
 if ($LASTEXITCODE -ne 0) { throw "Release build or self-tests failed!" }
 
-Copy-Item (Join-Path $Root "build\opengesher.exe") (Join-Path $StageDir "opengesher.exe")
+Copy-Item (Join-Path $Root "build\shvungup.exe") (Join-Path $StageDir "shvungup.exe")
 Copy-Item (Join-Path $Root "README.md") (Join-Path $StageDir "README.md")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $StageDir "LICENSE")
-Copy-Item (Join-Path $Root "samples\OpenGesherDemo.apk") (Join-Path $StageDir "samples\OpenGesherDemo.apk")
+Copy-Item (Join-Path $Root "samples\ShvungUpDemo.apk") (Join-Path $StageDir "samples\ShvungUpDemo.apk")
 
 # Convenient helper batch scripts for non-technical users
 @"
 @echo off
-"%~dp0opengesher.exe" --register-apk
+"%~dp0shvungup.exe" --register-apk
 pause
 "@ | Set-Content -Encoding ASCII (Join-Path $StageDir "Register_APK_DoubleClick.bat")
 
 @"
 @echo off
-"%~dp0opengesher.exe" --unregister-apk
+"%~dp0shvungup.exe" --unregister-apk
 pause
 "@ | Set-Content -Encoding ASCII (Join-Path $StageDir "Unregister_APK_DoubleClick.bat")
 
 @"
 @echo off
-"%~dp0opengesher.exe" "%~dp0samples\OpenGesherDemo.apk"
+"%~dp0shvungup.exe" "%~dp0samples\ShvungUpDemo.apk"
 "@ | Set-Content -Encoding ASCII (Join-Path $StageDir "Run_Demo_App.bat")
 
-$ZipPath = Join-Path $DistDir "OpenGesher-v0.3.0-win64.zip"
+$ZipPath = Join-Path $DistDir "ShvungUp-v0.3.0-win64.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipPath -CompressionLevel Optimal
 
 # Package OPTIONAL Google Play / Store Extension as a separate opt-in ZIP (NOT inside core!)
-$ExtZipPath = Join-Path $DistDir "OpenGesher-PlayStore-Extension-v0.3.0.zip"
+$ExtZipPath = Join-Path $DistDir "ShvungUp-PlayStore-Extension-v0.3.0.zip"
 if (Test-Path $ExtZipPath) { Remove-Item -Force $ExtZipPath }
 Compress-Archive -Path (Join-Path $Root "extensions\play-store-addon\*") -DestinationPath $ExtZipPath -CompressionLevel Optimal
 

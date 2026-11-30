@@ -109,7 +109,7 @@ int run_self_tests() {
         ++passed;
     };
 
-    std::cout << "=== OpenGesher Full 3-Phase Self-Test Suite ===\n";
+    std::cout << "=== ShvungUp Full 3-Phase Self-Test Suite ===\n";
 
     // --- Phase 1: Dalvik VM + Java Stdlib ---
     {
@@ -143,7 +143,7 @@ int run_self_tests() {
 
     // --- Phase 2: Embedded SQLite + SharedPreferences ---
     {
-        std::string tmp_dir = HardwareBridge::get_app_data_dir("org.opengesher.selftest");
+        std::string tmp_dir = HardwareBridge::get_app_data_dir("org.shvungup.selftest");
         SharedPrefsStore sp(tmp_dir, "prefs");
         sp.put_string("user", "Israel");
         sp.put_int("visits", 42);
@@ -158,9 +158,9 @@ int run_self_tests() {
         db.open(tmp_dir + "/test.db");
         db.exec("DROP TABLE IF EXISTS notes");
         db.exec("CREATE TABLE notes (id INT, title TEXT)");
-        db.exec("INSERT INTO notes (id, title) VALUES (1, 'OpenGesher Works')");
+        db.exec("INSERT INTO notes (id, title) VALUES (1, 'ShvungUp Works')");
         auto r = db.exec("SELECT title FROM notes WHERE id = 1");
-        check(r.ok && r.rows.size() == 1 && r.rows[0].values[0] == "OpenGesher Works",
+        check(r.ok && r.rows.size() == 1 && r.rows[0].values[0] == "ShvungUp Works",
               "Phase 2: Embedded SQLite CREATE/INSERT/SELECT/WHERE");
         db.close();
     }
@@ -301,7 +301,7 @@ int main(int argc, char** argv) {
             auto cams = HardwareBridge::enumerate_cameras();
             auto aud  = HardwareBridge::enumerate_audio_outputs();
             auto bat  = HardwareBridge::get_battery_status();
-            std::cout << "=== OpenGesher Live Hardware & Connectivity Status ===\n"
+            std::cout << "=== ShvungUp Live Hardware & Connectivity Status ===\n"
                       << "Network:   " << (net.online ? "Online" : "Offline")
                       << " | Adapter=" << net.adapter_name << " | IP=" << net.ipv4_address
                       << " | MAC=" << net.mac_address << "\n"
@@ -328,15 +328,15 @@ int main(int argc, char** argv) {
         } else if (arg == "--verbose") {
             Logger::instance().set_min_level(LogLevel::Debug);
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "OpenGesher v" OPENGESHER_VERSION " - Single-Process Android APK Runtime for Windows\n"
+            std::cout << "ShvungUp v" OPENGESHER_VERSION " - Single-Process Android APK Runtime for Windows\n"
                       << "Usage:\n"
-                      << "  opengesher.exe                     Open Launcher Dashboard\n"
-                      << "  opengesher.exe <app.apk>           Run APK in a single Windows process\n"
-                      << "  opengesher.exe --info <app.apk>    Inspect APK manifest, DEX, and native libs\n"
-                      << "  opengesher.exe --headless <app.apk> Run APK lifecycle headless (for CI/testing)\n"
-                      << "  opengesher.exe --register-apk      Register .apk double-click association\n"
-                      << "  opengesher.exe --unregister-apk    Remove .apk file association\n"
-                      << "  opengesher.exe --self-test         Run built-in 3-phase test suite\n";
+                      << "  shvungup.exe                     Open Launcher Dashboard\n"
+                      << "  shvungup.exe <app.apk>           Run APK in a single Windows process\n"
+                      << "  shvungup.exe --info <app.apk>    Inspect APK manifest, DEX, and native libs\n"
+                      << "  shvungup.exe --headless <app.apk> Run APK lifecycle headless (for CI/testing)\n"
+                      << "  shvungup.exe --register-apk      Register .apk double-click association\n"
+                      << "  shvungup.exe --unregister-apk    Remove .apk file association\n"
+                      << "  shvungup.exe --self-test         Run built-in 3-phase test suite\n";
             return 0;
         } else if (arg[0] != '-') {
             apk_to_run = arg;
@@ -390,13 +390,13 @@ int main(int argc, char** argv) {
 
     auto launch_apk = [&](const std::string& path) {
         if (runtime.load_apk(path) && runtime.start_launcher_activity()) {
-            window.set_title(runtime.app_title() + " - OpenGesher");
+            window.set_title(runtime.app_title() + " - ShvungUp");
         } else {
             runtime.show_toast("Failed to load APK: " + path);
         }
     };
 
-    if (!window.create("OpenGesher - Android Runtime for Windows", 440, 800)) {
+    if (!window.create("ShvungUp - Android Runtime for Windows", 440, 800)) {
         OG_LOGE("Main", "Failed to create Win32 window");
         return 1;
     }

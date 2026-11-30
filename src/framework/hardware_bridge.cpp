@@ -410,9 +410,9 @@ void HardwareBridge::open_windows_settings(const std::string& uri) {
 
 std::string HardwareBridge::get_app_data_dir(const std::string& package_name) {
     wchar_t path[MAX_PATH]{};
-    std::string base = "./opengesher_data";
+    std::string base = "./shvungup_data";
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
-        base = wide_to_utf8(path) + "\\OpenGesher";
+        base = wide_to_utf8(path) + "\\ShvungUp";
     }
     std::string safe_pkg = package_name.empty() ? "default.app" : package_name;
     for (char& c : safe_pkg) {

@@ -29,10 +29,10 @@ bool ShellIntegration::register_apk_association(const std::string& exe_path) {
     std::wstring icon = L"\"" + exe + L"\",0";
 
     bool ok = true;
-    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\.apk", L"", L"OpenGesher.APK");
-    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\OpenGesher.APK", L"", L"Android Application Package (OpenGesher)");
-    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\OpenGesher.APK\\DefaultIcon", L"", icon);
-    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\OpenGesher.APK\\shell\\open\\command", L"", cmd);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\.apk", L"", L"ShvungUp.APK");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK", L"", L"Android Application Package (ShvungUp)");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\DefaultIcon", L"", icon);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\shell\\open\\command", L"", cmd);
 
     if (ok) {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
@@ -43,7 +43,7 @@ bool ShellIntegration::register_apk_association(const std::string& exe_path) {
 
 bool ShellIntegration::unregister_apk_association() {
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\.apk");
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\OpenGesher.APK");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK");
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return true;
 }
@@ -57,7 +57,7 @@ bool ShellIntegration::is_apk_associated() {
     DWORD sz = sizeof(val);
     LONG r = RegQueryValueExW(hKey, nullptr, nullptr, nullptr, reinterpret_cast<BYTE*>(val), &sz);
     RegCloseKey(hKey);
-    return r == ERROR_SUCCESS && std::wstring(val) == L"OpenGesher.APK";
+    return r == ERROR_SUCCESS && std::wstring(val) == L"ShvungUp.APK";
 }
 
 std::string ShellIntegration::browse_for_apk_file(void* owner_hwnd) {
@@ -69,7 +69,7 @@ std::string ShellIntegration::browse_for_apk_file(void* owner_hwnd) {
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    ofn.lpstrTitle = L"Open Android APK in OpenGesher";
+    ofn.lpstrTitle = L"Open Android APK in ShvungUp";
     if (GetOpenFileNameW(&ofn)) {
         return wide_to_utf8(file);
     }

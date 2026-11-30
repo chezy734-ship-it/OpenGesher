@@ -1,27 +1,27 @@
-﻿# OpenGesher Optional Extension: Google Play / App Store Downloader
-# Opt-in only — NOT bundled in the store-free OpenGesher core!
+# ShvungUp Optional Extension: Google Play / App Store Downloader
+# Opt-in only — NOT bundled in the store-free ShvungUp core!
 param(
     [string]$Query = ""
 )
 
 $ErrorActionPreference = "Stop"
-$Host.UI.RawUI.WindowTitle = "OpenGesher - Optional Google Play / Store Extension"
+$Host.UI.RawUI.WindowTitle = "ShvungUp - Optional Google Play / Store Extension"
 
-$DownloadsDir = Join-Path $env:LOCALAPPDATA "OpenGesher\downloads"
+$DownloadsDir = Join-Path $env:LOCALAPPDATA "ShvungUp\downloads"
 New-Item -ItemType Directory -Force -Path $DownloadsDir | Out-Null
 
-# Locate opengesher.exe (either alongside extension or in build/dist)
-function Find-OpenGesherExe {
+# Locate shvungup.exe (either alongside extension or in build/dist)
+function Find-ShvungUpExe {
     $here = Split-Path -Parent $MyInvocation.MyCommand.Path
     $candidates = @(
-        (Join-Path $here "..\..\opengesher.exe"),
-        (Join-Path $here "..\..\build\opengesher.exe"),
-        (Join-Path $env:LOCALAPPDATA "OpenGesher\opengesher.exe")
+        (Join-Path $here "..\..\shvungup.exe"),
+        (Join-Path $here "..\..\build\shvungup.exe"),
+        (Join-Path $env:LOCALAPPDATA "ShvungUp\shvungup.exe")
     )
     foreach ($c in $candidates) {
         if (Test-Path $c) { return (Resolve-Path $c).Path }
     }
-    $cmd = Get-Command opengesher.exe -ErrorAction SilentlyContinue
+    $cmd = Get-Command shvungup.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return $null
 }
@@ -36,12 +36,12 @@ function Extract-PackageId([string]$inputStr) {
 function Download-FromFDroid([string]$pkg) {
     $apiUrl = "https://f-droid.org/api/v1/packages/$pkg"
     Write-Host "Checking open-source repository for $pkg ..." -ForegroundColor Cyan
-    $meta = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "OpenGesher-PlayExt/0.3" } -TimeoutSec 20
+    $meta = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "ShvungUp-PlayExt/0.3" } -TimeoutSec 20
     $ver = $meta.suggestedVersionCode
     $apkUrl = "https://f-droid.org/repo/${pkg}_${ver}.apk"
     $outPath = Join-Path $DownloadsDir "${pkg}_${ver}.apk"
     Write-Host "Downloading $apkUrl ..." -ForegroundColor Green
-    Invoke-WebRequest -Uri $apkUrl -OutFile $outPath -Headers @{ "User-Agent" = "OpenGesher-PlayExt/0.3" }
+    Invoke-WebRequest -Uri $apkUrl -OutFile $outPath -Headers @{ "User-Agent" = "ShvungUp-PlayExt/0.3" }
     return $outPath
 }
 
@@ -49,17 +49,17 @@ function Install-AuroraStore {
     Write-Host "`nInstalling Aurora Store (official open-source Google Play client)..." -ForegroundColor Yellow
     $apk = Download-FromFDroid "com.aurora.store"
     Write-Host "Downloaded Aurora Store APK: $apk" -ForegroundColor Green
-    $exe = Find-OpenGesherExe
+    $exe = Find-ShvungUpExe
     if ($exe) {
-        Write-Host "Launching Aurora Store in OpenGesher..." -ForegroundColor Cyan
+        Write-Host "Launching Aurora Store in ShvungUp..." -ForegroundColor Cyan
         Start-Process -FilePath $exe -ArgumentList "`"$apk`""
     } else {
-        Write-Host "Open this APK with opengesher.exe: $apk" -ForegroundColor Yellow
+        Write-Host "Open this APK with shvungup.exe: $apk" -ForegroundColor Yellow
     }
 }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  OpenGesher - Optional Google Play / Store Extension" -ForegroundColor White
+Write-Host "  ShvungUp - Optional Google Play / Store Extension" -ForegroundColor White
 Write-Host "  (Opt-in add-on; respects Windows TLS & Proxy settings)" -ForegroundColor Gray
 Write-Host "==========================================================" -ForegroundColor Cyan
 
@@ -92,7 +92,7 @@ Write-Host "Target Package ID: $pkg" -ForegroundColor Green
 try {
     $apkPath = Download-FromFDroid $pkg
     Write-Host "Saved APK: $apkPath" -ForegroundColor Green
-    $exe = Find-OpenGesherExe
+    $exe = Find-ShvungUpExe
     if ($exe) {
         Start-Process -FilePath $exe -ArgumentList "`"$apkPath`""
     }

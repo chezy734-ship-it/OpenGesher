@@ -1,4 +1,4 @@
-# Build script for OpenGesher using MinGW-w64 g++ (C++20)
+# Build script for ShvungUp using MinGW-w64 g++ (C++20)
 param(
     [switch]$Debug,
     [switch]$RunTests
@@ -46,7 +46,7 @@ $CommonFlags = @(
 ) + $OptFlag
 
 $ObjFiles = @()
-Write-Host "=== Compiling OpenGesher (C++20 / Windows x64) ===" -ForegroundColor Cyan
+Write-Host "=== Compiling ShvungUp (C++20 / Windows x64) ===" -ForegroundColor Cyan
 
 foreach ($src in $Sources) {
     $srcPath = Join-Path $Root $src
@@ -72,7 +72,7 @@ foreach ($src in $Sources) {
     }
 }
 
-$OutExe = Join-Path $BuildDir "opengesher.exe"
+$OutExe = Join-Path $BuildDir "shvungup.exe"
 Write-Host "=== Linking $OutExe ===" -ForegroundColor Cyan
 $Libs = @(
     "-ld2d1", "-ldwrite", "-lwindowscodecs", "-lwinhttp", "-lopengl32",

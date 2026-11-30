@@ -1,18 +1,18 @@
 <div align="center">
 
-# 🌉 OpenGesher
+# 🚀 ShvungUp (שוונג-אפ)
 
 ### Single-Process, Zero-Emulator Android APK Compatibility Runtime for Windows
 
-**חינם, קוד פתוח (MIT), קל משקל ומותאם גם למחשבים חלשים — ללא אימולטור וללא מכונה וירטואלית**
+**מריץ אפליקציות אנדרואיד בשוונג — בחינם, קוד פתוח (MIT), קל משקל ומותאם גם למחשבים חלשים!**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg?style=for-the-badge)](LICENSE)
 [![Language: C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
-[![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/chezy734-ship-it/OpenGesher/releases)
-[![Release](https://img.shields.io/badge/Release-v0.3.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0)
-[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.71%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0)
+[![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/chezy734-ship-it/ShvungUp/releases)
+[![Release](https://img.shields.io/badge/Release-v0.3.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0)
+[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.71%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0)
 
-[⬇️ Download v0.3.0](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0) •
+[⬇️ Download v0.3.0](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0) •
 [🏗️ Architecture](#-architecture) •
 [⚡ Benchmarks](#-measured-performance) •
 [🚀 Quick Start](#-quick-start) •
@@ -23,15 +23,15 @@
 
 ---
 
-## ✨ What is OpenGesher?
+## ✨ What is ShvungUp?
 
-**OpenGesher** is a free, open-source (**MIT**) Android compatibility layer for Windows written from scratch in native **C++20**.
+**ShvungUp** is a free, open-source (**MIT**) Android compatibility layer for Windows written from scratch in native **C++20**.
 
-Instead of booting a heavy virtual machine, Linux kernel, and full Android OS in the background (like BlueStacks, Nox, or WSA), OpenGesher loads an `.apk` file directly inside **one single Windows process** (`opengesher.exe`) and translates Android bytecode, layouts, networking, storage, graphics, and native `.so` calls directly into native Windows APIs.
+Instead of booting a heavy virtual machine, Linux kernel, and full Android OS in the background (like BlueStacks, Nox, or WSA), ShvungUp loads an `.apk` file directly inside **one single Windows process** (`shvungup.exe`) and translates Android bytecode, layouts, networking, storage, graphics, and native `.so` calls directly into native Windows APIs.
 
-### OpenGesher vs. Traditional Android Emulators
+### ShvungUp vs. Traditional Android Emulators
 
-| Feature | 🌉 OpenGesher | 🖥️ Traditional Emulators (BlueStacks / WSA) |
+| Feature | 🌉 ShvungUp | 🖥️ Traditional Emulators (BlueStacks / WSA) |
 |---|---|---|
 | **Architecture** | Single native Windows process (translation layer) | Full Virtual Machine + Linux Kernel + Android OS |
 | **Download / Binary Size** | **0.70 MB ZIP** (`1.86 MB` standalone `.exe`, 0 external DLLs) | 500 MB – 2 GB+ |
@@ -84,22 +84,22 @@ flowchart TD
 
 ### Phase 2 — Real-World App Services
 - **WinHTTP with Native Windows Root Certificates** ([`src/framework/network_winhttp.cpp`](src/framework/network_winhttp.cpp)): Inherits system proxies and root CAs automatically.
-- **Per-App Isolated Persistence** ([`src/framework/storage_sqlite.cpp`](src/framework/storage_sqlite.cpp)): Embedded SQLite-compatible relational engine (`CREATE TABLE`, `INSERT`, `SELECT`, `WHERE`, `DELETE`, `DROP`) and `SharedPreferences` stored under `%LOCALAPPDATA%\OpenGesher\apps\<package>\`.
+- **Per-App Isolated Persistence** ([`src/framework/storage_sqlite.cpp`](src/framework/storage_sqlite.cpp)): Embedded SQLite-compatible relational engine (`CREATE TABLE`, `INSERT`, `SELECT`, `WHERE`, `DELETE`, `DROP`) and `SharedPreferences` stored under `%LOCALAPPDATA%\ShvungUp\apps\<package>\`.
 - **Microsoft Edge WebView2 COM Bridge** ([`src/framework/webview2_bridge.cpp`](src/framework/webview2_bridge.cpp)): ABI-compatible `ICoreWebView2Environment` / `ICoreWebView2Controller` / `ICoreWebView2` interfaces with dynamic `WebView2Loader.dll` support.
 - **Windows Connectivity & Hardware Control Panel** ([`src/framework/hardware_bridge.cpp`](src/framework/hardware_bridge.cpp), [`src/platform/launcher_dashboard.cpp`](src/platform/launcher_dashboard.cpp)):
   - Live **Wi-Fi (`WifiManager`/`WlanApi`)** network scanner, SSID/signal/IPv4 status, and **`ConnectivityManager`**.
   - Live **Bluetooth (`BluetoothAdapter`/`BluetoothDevice`)** radio & paired device discovery + one-click Windows Bluetooth/Wi-Fi Settings shortcuts.
   - Live **Camera (`Camera2` / Media Foundation)**, **Audio (`AudioManager` / WinMM volume)**, **Battery (`BatteryManager`)**, **Clipboard**, and persistent per-device ON/OFF privacy switches in the Dashboard.
 - **Modular Opt-In Extension System (`extensions/`)**:
-  - Core `opengesher.exe` ships **100% store-free** by default (ideal for filtered/NetFree/kosher environments).
-  - Interested users can separately download and install **[`OpenGesher-PlayStore-Extension-v0.3.0.zip`](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.3.0)** ([`extensions/play-store-addon/`](extensions/play-store-addon/README.md)) for opt-in Google Play / Aurora Store APK downloads.
+  - Core `shvungup.exe` ships **100% store-free** by default (ideal for filtered/NetFree/kosher environments).
+  - Interested users can separately download and install **[`ShvungUp-PlayStore-Extension-v0.3.0.zip`](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.3.0)** ([`extensions/play-store-addon/`](extensions/play-store-addon/README.md)) for opt-in Google Play / Aurora Store APK downloads.
 
 ### Phase 3 — Native `.so` (ELF64 / JNI / ARM64) & OpenGL ES
 - **JNI 1.6 Bridge** ([`src/native/jni_bridge.cpp`](src/native/jni_bridge.cpp)): Standard JNI name mangling, `JNIEnv` table, `JNI_OnLoad`, and `System.loadLibrary()` integration.
 - **ELF64 Loader + x86_64 SysV ↔ Win64 ABI Trampoline** ([`src/native/elf_loader.cpp`](src/native/elf_loader.cpp)): Maps `PT_LOAD` segments, applies dynamic relocations, and runs Linux `x86_64` `.so` functions natively on Windows x64.
 - **In-Process ARM64 (AArch64) Engine** ([`src/native/arm64_engine.cpp`](src/native/arm64_engine.cpp)): Executes `arm64-v8a` native code directly in-process (integer ALU, `SDIV`/`UDIV`, shifts, `CSEL`/`CSINC`, branches, `LDP`/`STP`, and 32 scalar FP registers `V0..V31` with `FADD`/`FSUB`/`FMUL`/`FDIV`/`SCVTF`/`FCVTZS`).
 - **Bionic / POSIX-to-Win32 Shims** ([`src/native/bionic_shims.cpp`](src/native/bionic_shims.cpp)): Bridges `__android_log_*`, `android_get_device_api_level`, `mmap`/`munmap` (`VirtualAlloc`), `pthread_key_*` (`TlsAlloc`), `clock_gettime`, `getpid`/`gettid`, `sysconf`, `dlopen`/`dlsym`, math, and stdio.
-- **ANGLE / WGL OpenGL ES Bridge** ([`src/native/gles_bridge.cpp`](src/native/gles_bridge.cpp)): Dynamically loads ANGLE (`libEGL.dll` + `libGLESv2.dll` for D3D11 GLES) when placed beside `opengesher.exe`, falling back seamlessly to Windows WGL OpenGL, wired to `android.opengl.GLES20`.
+- **ANGLE / WGL OpenGL ES Bridge** ([`src/native/gles_bridge.cpp`](src/native/gles_bridge.cpp)): Dynamically loads ANGLE (`libEGL.dll` + `libGLESv2.dll` for D3D11 GLES) when placed beside `shvungup.exe`, falling back seamlessly to Windows WGL OpenGL, wired to `android.opengl.GLES20`.
 
 ---
 
@@ -109,7 +109,7 @@ All measurements below were captured on Windows x64 with the stripped `v0.2.0` r
 
 | APK Tested | APK Size | Startup Time | Working Set RAM | Dalvik Instructions | Result |
 |---|---:|---:|---:|---:|---|
-| `samples/OpenGesherDemo.apk` *(Dalvik + ARM64 `.so` JNI + Layout + Toast)* | 2.4 KB | **1 ms** | **9.96 MB** | 24 | ✅ Full pass (0 exceptions, live GUI: 52.6 MB) |
+| `samples/ShvungUpDemo.apk` *(Dalvik + ARM64 `.so` JNI + Layout + Toast)* | 2.4 KB | **1 ms** | **9.96 MB** | 24 | ✅ Full pass (0 exceptions, live GUI: 52.6 MB) |
 | `org.billthefarmer.editor` *(Real F-Droid Android SDK Text Editor)* | 269 KB | **9 ms** | **11.87 MB** | 413 | ✅ Full pass (0 exceptions, real layout inflated) |
 | `org.billthefarmer.notes` *(Real F-Droid Markdown Notes + CommonMark + WebView)* | 242 KB | **10 ms** | **12.89 MB** | 4,165 | ✅ Full pass (0 exceptions, real layout inflated) |
 | `com.darkempire78.opencalculator` *(Real F-Droid Kotlin + AndroidX + Material3)* | 2.36 MB | **37 ms** | **21.85 MB** | 16,299 | 🟡 Full `AppCompat` + `ActivityMainBinding` + 40+ calculator buttons inflated |
@@ -120,36 +120,36 @@ All measurements below were captured on Windows x64 with the stripped `v0.2.0` r
 ## 🚀 Quick Start
 
 ### Option 1: Download Pre-Built Portable Release
-1. Download **`OpenGesher-v0.2.0-win64.zip`** (`0.70 MB`) from [GitHub Releases](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0).
-2. Extract anywhere and run **`opengesher.exe`** to open the Launcher Dashboard (drag & drop any `.apk` onto the window!).
+1. Download **`ShvungUp-v0.2.0-win64.zip`** (`0.70 MB`) from [GitHub Releases](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.2.0).
+2. Extract anywhere and run **`shvungup.exe`** to open the Launcher Dashboard (drag & drop any `.apk` onto the window!).
 3. *(Optional)* Run **`Register_APK_DoubleClick.bat`** (no Administrator privileges needed) to open `.apk` files directly by double-clicking in Windows Explorer.
 
 ### Option 2: Command-Line Interface
 ```powershell
 # Launch the interactive Dashboard
-.\opengesher.exe
+.\shvungup.exe
 
 # Run any APK directly in a single Windows process
-.\opengesher.exe path\to\app.apk
+.\shvungup.exe path\to\app.apk
 
 # Inspect an APK's Manifest, resources, DEX files, and native .so libraries
-.\opengesher.exe --info path\to\app.apk
+.\shvungup.exe --info path\to\app.apk
 
 # Run headless lifecycle & performance benchmark (CI / diagnostics)
-.\opengesher.exe --headless path\to\app.apk
+.\shvungup.exe --headless path\to\app.apk
 
 # Register / unregister .apk double-click association (HKCU, no admin required)
-.\opengesher.exe --register-apk
-.\opengesher.exe --unregister-apk
+.\shvungup.exe --register-apk
+.\shvungup.exe --unregister-apk
 
 # Run the built-in 12-test 3-phase verification suite
-.\opengesher.exe --self-test
+.\shvungup.exe --self-test
 ```
 
 ### App Data Storage
 Each app gets its own isolated persistent directory on disk:
 ```text
-%LOCALAPPDATA%\OpenGesher\apps\<package_name>\
+%LOCALAPPDATA%\ShvungUp\apps\<package_name>\
 ├── shared_prefs\   # SharedPreferences XML persistence
 ├── databases\      # Embedded SQLite databases
 ├── files\          # Internal app files
@@ -179,14 +179,14 @@ cmake --build build --config Release
 ### Regenerating the End-to-End Demo APK
 ```powershell
 python tools\generate_sample_apk.py
-.\build\opengesher.exe samples\OpenGesherDemo.apk
+.\build\shvungup.exe samples\ShvungUpDemo.apk
 ```
 
 ---
 
 ## 🗺️ Roadmap & Honest Compatibility Status
 
-OpenGesher is currently at **v0.2.0** — a clean, fast, working foundation capable of running lightweight/medium Android apps and inflating modern AndroidX/ViewBinding layouts. Heavy commercial apps (such as Waze, 3D games, or Israeli banking apps with Play Integrity / anti-tamper shields) are **not yet supported** and represent the focus of upcoming milestones:
+ShvungUp is currently at **v0.2.0** — a clean, fast, working foundation capable of running lightweight/medium Android apps and inflating modern AndroidX/ViewBinding layouts. Heavy commercial apps (such as Waze, 3D games, or Israeli banking apps with Play Integrity / anti-tamper shields) are **not yet supported** and represent the focus of upcoming milestones:
 
 - [ ] **v0.3.0**: Load real AOSP `framework.jar` bytecode classes + expand `AppCompat`/`Material3`/`RecyclerView`/`FragmentManager` + `ConstraintLayout` constraint solver.
 - [ ] **v0.4.0**: High-speed ARM64 JIT with full NEON SIMD (e.g. `Dynarmic` backend) + expanded POSIX/Bionic layer (`pthread_create`, `epoll`, Winsock2 sockets, `futex`, `Conscrypt`/BoringSSL).
@@ -197,18 +197,18 @@ OpenGesher is currently at **v0.2.0** — a clean, fast, working foundation capa
 
 ## 🇮🇱 בקצרה בעברית
 
-**OpenGesher** הוא פרויקט קוד פתוח (רישיון MIT) שמאפשר להריץ קובצי `.apk` של אנדרואיד ישירות על Windows **בתהליך יחיד וקל משקל** — ללא אימולטור כבד, ללא מכונה וירטואלית וללא תלות חיצונית.
+**ShvungUp** הוא פרויקט קוד פתוח (רישיון MIT) שמאפשר להריץ קובצי `.apk` של אנדרואיד ישירות על Windows **בתהליך יחיד וקל משקל** — ללא אימולטור כבד, ללא מכונה וירטואלית וללא תלות חיצונית.
 
 - **קל במיוחד למחשבים חלשים**: קובץ הרצה יחיד של **1.86 MB**, צריכת זיכרון של **10–52 MB** בלבד, עלייה תוך מילישניות ו-**0% CPU** במנוחה.
 - **תואם לסינונים (כגון נטפרי)**: משתמש בתעודות האבטחה המקוריות של Windows דרך `WinHTTP`.
-- **שמירת נתונים מקומית**: כל אפליקציה שומרת את ההגדרות ומסדי הנתונים שלה תחת `%LOCALAPPDATA%\OpenGesher\apps\<package>`.
-- **פתיחה בלחיצה כפולה**: הפעלה חד-פעמית של `Register_APK_DoubleClick.bat` משייכת קובצי `.apk` ישירות ל-`opengesher.exe` (ללא צורך בהרשאות מנהל).
-- **הורדה מוכנה**: בעמוד ה-[Releases](https://github.com/chezy734-ship-it/OpenGesher/releases/tag/v0.2.0).
+- **שמירת נתונים מקומית**: כל אפליקציה שומרת את ההגדרות ומסדי הנתונים שלה תחת `%LOCALAPPDATA%\ShvungUp\apps\<package>`.
+- **פתיחה בלחיצה כפולה**: הפעלה חד-פעמית של `Register_APK_DoubleClick.bat` משייכת קובצי `.apk` ישירות ל-`shvungup.exe` (ללא צורך בהרשאות מנהל).
+- **הורדה מוכנה**: בעמוד ה-[Releases](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.2.0).
 
 ---
 
 ## 🤝 Contributing & License
 
-Pull requests, bug reports, APK compatibility traces (`opengesher.exe --headless --verbose app.apk`), and framework shims are warmly welcome!
+Pull requests, bug reports, APK compatibility traces (`shvungup.exe --headless --verbose app.apk`), and framework shims are warmly welcome!
 
 Licensed under the [MIT License](LICENSE) — free for everyone, forever.

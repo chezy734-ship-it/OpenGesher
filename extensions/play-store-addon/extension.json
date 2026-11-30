@@ -1,5 +1,5 @@
 {
-  "id": "org.opengesher.ext.playstore",
+  "id": "org.shvungup.ext.playstore",
   "name": "Google Play / Store Downloader (Optional Extension)",
   "version": "0.3.0",
   "optional": true,

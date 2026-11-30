@@ -14,8 +14,8 @@ struct InstalledExtension {
     std::string dir;
 };
 
-// Discovers ONLY user-installed opt-in extensions in ./extensions/ or %LOCALAPPDATA%/OpenGesher/extensions/
-// Core OpenGesher stays 100% store-free unless the user explicitly installs an optional extension!
+// Discovers ONLY user-installed opt-in extensions in ./extensions/ or %LOCALAPPDATA%/ShvungUp/extensions/
+// Core ShvungUp stays 100% store-free unless the user explicitly installs an optional extension!
 std::vector<InstalledExtension> discover_extensions() {
     std::vector<InstalledExtension> out;
     std::vector<std::filesystem::path> search_roots;
@@ -103,7 +103,7 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
 
     auto title = std::make_shared<ViewNode>();
     title->type = ViewType::TextView;
-    title->text = "OpenGesher v" OPENGESHER_VERSION;
+    title->text = "ShvungUp v" OPENGESHER_VERSION;
     title->text_size = 22.0f;
     title->text_bold = true;
     title->text_color = 0xFFFFFFFF;

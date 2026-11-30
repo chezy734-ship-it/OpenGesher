@@ -29,7 +29,7 @@ bool Win32AppWindow::create(const std::string& title, int width, int height) {
     wc.lpfnWndProc = reinterpret_cast<WNDPROC>(&Win32AppWindow::wnd_proc);
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"OpenGesherWindowClass";
+    wc.lpszClassName = L"ShvungUpWindowClass";
     RegisterClassExW(&wc);
 
     RECT rc{0, 0, width, height};
@@ -38,7 +38,7 @@ bool Win32AppWindow::create(const std::string& title, int width, int height) {
     std::wstring wtitle = utf8_to_wide(title);
     HWND h = CreateWindowExW(
         WS_EX_ACCEPTFILES,
-        L"OpenGesherWindowClass",
+        L"ShvungUpWindowClass",
         wtitle.c_str(),
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT,

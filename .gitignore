@@ -1,0 +1,12 @@
+build/
+dist/
+samples/real_apks/
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.log
+.vs/
+out/
+test_output/

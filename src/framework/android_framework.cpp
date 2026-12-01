@@ -73,8 +73,24 @@ bool AndroidRuntime::start_launcher_activity() {
         return false;
     }
 
-    std::string act_desc = DalvikVM::java_name_to_desc(launcher);
-    OG_LOGI("AndroidRuntime", "Starting launcher Activity: " + launcher);
+    return launch_activity_class(DalvikVM::java_name_to_desc(launcher));
+}
+
+bool AndroidRuntime::launch_activity_class(const std::string& act_desc) {
+    auto clear_app_exc = [&](const char* stage) {
+        if (vm_.has_exception()) {
+            auto exc = vm_.take_exception();
+            OG_LOGW("AndroidRuntime", std::string("Handled exception in ") + stage + ": " +
+                    (exc ? (exc->class_desc + " -> " + exc->str_val) : "unknown"));
+        }
+    };
+
+    std::string launcher = DalvikVM::desc_to_java_name(act_desc);
+    OG_LOGI("AndroidRuntime", "Starting Activity: " + launcher);
+
+    focused_view_.reset();
+    pressed_view_.reset();
+    root_view_.reset();
 
     current_activity_ = vm_.new_object(act_desc);
     vm_.invoke_method(act_desc, "<init>", "()V", {Value::from_obj(current_activity_)}, false);
@@ -94,6 +110,11 @@ bool AndroidRuntime::start_launcher_activity() {
     clear_app_exc("Activity.onStart");
     vm_.invoke_method(act_desc, "onResume", "()V", {Value::from_obj(current_activity_)}, true);
     clear_app_exc("Activity.onResume");
+    vm_.invoke_method(act_desc, "onPostCreate", "(Landroid/os/Bundle;)V",
+                      {Value::from_obj(current_activity_), bundle}, true);
+    clear_app_exc("Activity.onPostCreate");
+    vm_.invoke_method(act_desc, "onPostResume", "()V", {Value::from_obj(current_activity_)}, true);
+    clear_app_exc("Activity.onPostResume");
 
     // Post-onResume polish: attach raster app icon to SurfaceView & reveal INVISIBLE video-intro CTA overlays!
     if (root_view_) {
@@ -145,8 +166,14 @@ bool AndroidRuntime::start_launcher_activity() {
         }
     }
 
-    // If Activity threw mid-onCreate before calling setContentView, try matching its res/layout XML!
-    if (!root_view_) {
+    // If Activity threw mid-onCreate before calling setContentView (or left empty ContentFrameLayout), try matching res/layout XML!
+    bool need_fallback_layout = !root_view_;
+    if (!need_fallback_layout && root_view_) {
+        if (auto cfl = root_view_->find_by_id(0x01020002u)) {
+            if (cfl->children.empty()) need_fallback_layout = true;
+        }
+    }
+    if (need_fallback_layout) {
         std::string simple = launcher;
         if (auto d = simple.rfind('.'); d != std::string::npos) simple = simple.substr(d + 1);
         if (simple.size() > 8 && simple.substr(simple.size() - 8) == "Activity") {
@@ -161,7 +188,9 @@ bool AndroidRuntime::start_launcher_activity() {
                 snake.push_back(ch);
             }
         }
-        std::vector<std::string> candidates = { snake, "activity_welcome", "activity_main", "activity_splash", "main" };
+        std::vector<std::string> candidates = { snake };
+        if (snake == "activity_find_my_products") candidates.push_back("activity_my_product");
+        candidates.insert(candidates.end(), { "activity_welcome", "activity_main", "activity_splash", "main" });
         for (const auto& cand : candidates) {
             if (auto* re = apk_.resources().get_by_name("layout", cand)) {
                 if (auto xml = apk_.load_layout(re->id)) {
@@ -370,6 +399,24 @@ void AndroidRuntime::stop() {
     for (auto& [_, d] : dbs_) d->close();
 }
 
+void AndroidRuntime::init_special_views(const std::shared_ptr<ViewNode>& root) {
+    if (!root) return;
+    std::function<void(const std::shared_ptr<ViewNode>&)> init_rv = [&](const std::shared_ptr<ViewNode>& n) {
+        if (!n) return;
+        if (n->vm_object && n->vm_object->class_desc.find("RecyclerView") != std::string::npos &&
+            n->vm_object->get_field("__rv_init__").as_int() == 0 && current_activity_) {
+            n->vm_object->set_field("__rv_init__", Value::from_int(1));
+            auto attrs = vm_.new_object("Landroid/util/AttributeSet;");
+            vm_.invoke_method(n->vm_object->class_desc, "<init>",
+                              "(Landroid/content/Context;Landroid/util/AttributeSet;)V",
+                              {Value::from_obj(n->vm_object), Value::from_obj(current_activity_), Value::from_obj(attrs)}, false);
+            if (vm_.has_exception()) (void)vm_.take_exception();
+        }
+        for (const auto& c : n->children) init_rv(c);
+    };
+    init_rv(root);
+}
+
 void AndroidRuntime::set_root_view(std::shared_ptr<ViewNode> root) {
     root_view_ = std::move(root);
     if (root_view_) {
@@ -378,6 +425,7 @@ void AndroidRuntime::set_root_view(std::shared_ptr<ViewNode> root) {
         if (!apk_.manifest().app_icon_path.empty()) {
             apk_.read_file(apk_.manifest().app_icon_path, app_ico);
         }
+        init_special_views(root_view_);
         bool has_surface = false;
         std::function<void(const std::shared_ptr<ViewNode>&)> prep = [&](const std::shared_ptr<ViewNode>& n) {
             if (!n) return;
@@ -434,10 +482,10 @@ void AndroidRuntime::sync_webview_overlay() {
     };
     find_wv(root_view_);
     if (wv) {
-        webview_host_->set_bounds(static_cast<int>(wv->bounds.left),
-                                  static_cast<int>(wv->bounds.top),
-                                  static_cast<int>(wv->bounds.width()),
-                                  static_cast<int>(wv->bounds.height()));
+        webview_host_->set_bounds(static_cast<int>(wv->bounds.left * effective_scale_),
+                                  static_cast<int>(wv->bounds.top * effective_scale_),
+                                  static_cast<int>(wv->bounds.width() * effective_scale_),
+                                  static_cast<int>(wv->bounds.height() * effective_scale_));
         webview_host_->set_visible(true);
         if (!wv->web_url.empty()) webview_host_->navigate(wv->web_url);
         else if (!wv->web_html.empty()) webview_host_->load_html(wv->web_html);
@@ -484,21 +532,50 @@ void AndroidRuntime::on_pointer_up(float x, float y) {
         if (hit == pressed_view_) {
             if (hit->type == ViewType::CheckBox || hit->type == ViewType::Switch) {
                 hit->checked = !hit->checked;
+                if (hit->vm_object) {
+                    auto cb = hit->vm_object->get_field("__checked_listener__");
+                    if (!cb.is_null() && cb.obj) {
+                        vm_.invoke_method(cb.obj->class_desc, "onCheckedChanged",
+                                          "(Landroid/widget/CompoundButton;Z)V",
+                                          {cb, Value::from_obj(hit->vm_object), Value::from_bool(hit->checked)}, true);
+                        if (vm_.has_exception()) {
+                            auto exc = vm_.take_exception();
+                            OG_LOGE("AndroidRuntime", "Exception in onCheckedChanged: " + (exc ? exc->str_val : ""));
+                        }
+                    }
+                }
             }
             if (hit->native_on_click) {
                 hit->native_on_click(*hit);
             }
-            if (hit->click_listener) {
-                vm_.invoke_method(hit->click_listener->class_desc, "onClick", "(Landroid/view/View;)V",
-                                  {Value::from_obj(hit->click_listener), Value::from_obj(hit->vm_object)}, true);
+            // Walk up ancestor chain if a child Button/View inside a clickable container has no direct listener
+            auto target = hit;
+            while (target && !target->click_listener) {
+                target = target->parent.lock();
+            }
+            if (target && target->click_listener) {
+                vm_.invoke_method(target->click_listener->class_desc, "onClick", "(Landroid/view/View;)V",
+                                  {Value::from_obj(target->click_listener), Value::from_obj(target->vm_object)}, true);
                 if (vm_.has_exception()) {
                     auto exc = vm_.take_exception();
                     OG_LOGE("AndroidRuntime", "Exception in onClick: " + (exc ? exc->str_val : ""));
                 }
+            } else if (hit->vm_object && current_activity_) {
+                auto xml_oc = vm_.get_string(hit->vm_object->get_field("__xml_onclick__").obj);
+                if (!xml_oc.empty()) {
+                    vm_.invoke_method(current_activity_->class_desc, xml_oc, "(Landroid/view/View;)V",
+                                      {Value::from_obj(current_activity_), Value::from_obj(hit->vm_object)}, true);
+                    if (vm_.has_exception()) {
+                        auto exc = vm_.take_exception();
+                        OG_LOGE("AndroidRuntime", "Exception in android:onClick: " + (exc ? exc->str_val : ""));
+                    }
+                }
             }
-            // Re-layout in case text/visibility changed
-            root_view_->measure(screen_w_, screen_h_);
-            root_view_->layout(0, 0, screen_w_, screen_h_);
+            // Re-layout in case text/visibility changed (onClick may have replaced root_view_ via startActivity!)
+            if (root_view_) {
+                root_view_->measure(screen_w_, screen_h_);
+                root_view_->layout(0, 0, screen_w_, screen_h_);
+            }
         }
         pressed_view_.reset();
     }
@@ -623,6 +700,47 @@ void AndroidRuntime::register_android_framework() {
     vm_.ensure_class("Landroid/widget/ProgressBar;", "Landroid/view/View;");
     vm_.ensure_class("Landroid/webkit/WebView;", "Landroid/view/ViewGroup;");
     vm_.ensure_class("Landroid/opengl/GLSurfaceView;", "Landroid/view/View;");
+    vm_.ensure_class("Landroidx/recyclerview/widget/RecyclerView;", "Landroid/view/ViewGroup;");
+
+    // RecyclerView safe stubs (prevents null ViewFlinger NPE when XML-inflated)
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "setLayoutManager",
+        "(Landroidx/recyclerview/widget/RecyclerView$LayoutManager;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("mLayoutManager", a[1]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "setLayoutManager", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("mLayoutManager", a[1]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "getLayoutManager", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("mLayoutManager") : Value::null_val();
+        });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "setAdapter", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("mAdapter", a[1]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "getAdapter", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("mAdapter") : Value::null_val();
+        });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "setHasFixedSize", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "setNestedScrollingEnabled", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "scrollToPosition", "(I)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "smoothScrollToPosition", "(I)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "addItemDecoration", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "addOnScrollListener", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroidx/recyclerview/widget/RecyclerView;", "setItemAnimator", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
 
     // System.loadLibrary -> Phase 3 NativeBridge (ELF64 / ARM64 / JNI)
     vm_.register_native("Ljava/lang/System;", "loadLibrary", "(Ljava/lang/String;)V",
@@ -649,6 +767,134 @@ void AndroidRuntime::register_android_framework() {
     vm_.register_native("Landroid/util/Log;", "e", "", log_fn(LogLevel::Error));
 
     // Context methods
+    vm_.register_native("Landroid/content/Context;", "getClassLoader", "()Ljava/lang/ClassLoader;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Ljava/lang/ClassLoader;")); });
+    vm_.register_native("Landroid/view/View;", "postOnAnimation", "(Ljava/lang/Runnable;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[1].obj) {
+                v.invoke_method(a[1].obj->class_desc, "run", "()V", {a[1]}, true);
+                if (v.has_exception()) v.take_exception();
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/View;", "isAttachedToWindow", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm_.register_native("Landroid/view/View;", "isLaidOut", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm_.register_native("Landroid/view/View;", "setTag", "(Ljava/lang/Object;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("__tag__", a[1]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/View;", "getTag", "()Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("__tag__") : Value::null_val();
+        });
+    vm_.register_native("Landroid/view/View;", "setTag", "(ILjava/lang/Object;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj) a[0].obj->set_field("__tag_" + std::to_string(a[1].as_int()), a[2]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/View;", "getTag", "(I)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) return a[0].obj->get_field("__tag_" + std::to_string(a[1].as_int()));
+            return Value::null_val();
+        });
+
+    // SparseIntArray & SparseArray (CRITICAL for AndroidX DataBinding & RecyclerView!)
+    auto sparse_int_put = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 3 && a[0].obj) {
+            int k = a[1].as_int();
+            for (auto& kv : a[0].obj->map_entries) {
+                if (kv.first.as_int() == k) { kv.second = a[2]; return Value::null_val(); }
+            }
+            a[0].obj->map_entries.push_back({Value::from_int(k), a[2]});
+        }
+        return Value::null_val();
+    };
+    vm_.register_native("Landroid/util/SparseIntArray;", "put", "(II)V", sparse_int_put);
+    vm_.register_native("Landroid/util/SparseIntArray;", "append", "(II)V", sparse_int_put);
+    vm_.register_native("Landroid/util/SparseIntArray;", "get", "(I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                int k = a[1].as_int();
+                for (const auto& kv : a[0].obj->map_entries) if (kv.first.as_int() == k) return kv.second;
+            }
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/util/SparseIntArray;", "get", "(II)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj) {
+                int k = a[1].as_int();
+                for (const auto& kv : a[0].obj->map_entries) if (kv.first.as_int() == k) return kv.second;
+                return a[2];
+            }
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/util/SparseIntArray;", "indexOfKey", "(I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                int k = a[1].as_int();
+                for (size_t i = 0; i < a[0].obj->map_entries.size(); ++i)
+                    if (a[0].obj->map_entries[i].first.as_int() == k) return Value::from_int(static_cast<int32_t>(i));
+            }
+            return Value::from_int(-1);
+        });
+    vm_.register_native("Landroid/util/SparseIntArray;", "size", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return Value::from_int((!a.empty() && a[0].obj) ? static_cast<int32_t>(a[0].obj->map_entries.size()) : 0);
+        });
+    vm_.register_native("Landroid/util/SparseArray;", "put", "(ILjava/lang/Object;)V", sparse_int_put);
+    vm_.register_native("Landroid/util/SparseArray;", "append", "(ILjava/lang/Object;)V", sparse_int_put);
+    vm_.register_native("Landroid/util/SparseArray;", "get", "(I)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                int k = a[1].as_int();
+                for (const auto& kv : a[0].obj->map_entries) if (kv.first.as_int() == k) return kv.second;
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/util/SparseArray;", "get", "(ILjava/lang/Object;)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj) {
+                int k = a[1].as_int();
+                for (const auto& kv : a[0].obj->map_entries) if (kv.first.as_int() == k) return kv.second;
+                return a[2];
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/util/SparseArray;", "size", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return Value::from_int((!a.empty() && a[0].obj) ? static_cast<int32_t>(a[0].obj->map_entries.size()) : 0);
+        });
+    vm_.register_native("Landroid/util/SparseArray;", "valueAt", "(I)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                int i = a[1].as_int();
+                if (i >= 0 && static_cast<size_t>(i) < a[0].obj->map_entries.size()) return a[0].obj->map_entries[i].second;
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/util/SparseArray;", "keyAt", "(I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                int i = a[1].as_int();
+                if (i >= 0 && static_cast<size_t>(i) < a[0].obj->map_entries.size()) return a[0].obj->map_entries[i].first;
+            }
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/view/WindowManager;", "getDefaultDisplay", "()Landroid/view/Display;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/view/Display;")); });
+    vm_.register_native("Landroid/view/Display;", "getWidth", "()I",
+        [this](DalvikVM&, const std::vector<Value>&) { return Value::from_int(static_cast<int32_t>(screen_w_)); });
+    vm_.register_native("Landroid/view/Display;", "getHeight", "()I",
+        [this](DalvikVM&, const std::vector<Value>&) { return Value::from_int(static_cast<int32_t>(screen_h_)); });
+    vm_.register_native("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto u = v.new_object("Landroid/net/Uri;");
+            if (!a.empty()) u->str_val = v.get_string(a[0].obj);
+            return Value::from_obj(u);
+        });
     vm_.register_native("Landroid/content/Context;", "getPackageName", "()Ljava/lang/String;",
         [this](DalvikVM& v, const std::vector<Value>&) {
             return Value::from_obj(v.new_string(apk_.manifest().package_name));
@@ -761,6 +1007,16 @@ void AndroidRuntime::register_android_framework() {
     vm_.register_native("Landroid/content/SharedPreferences$Editor;", "putBoolean", "(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;",
         [get_sp_peer](DalvikVM& v, const std::vector<Value>& a) {
             get_sp_peer(a)->put_bool(v.get_string(a[1].obj), a[2].as_int() != 0);
+            return a[0];
+        });
+    vm_.register_native("Landroid/content/SharedPreferences$Editor;", "putLong", "(Ljava/lang/String;J)Landroid/content/SharedPreferences$Editor;",
+        [get_sp_peer](DalvikVM& v, const std::vector<Value>& a) {
+            get_sp_peer(a)->put_string(v.get_string(a[1].obj), std::to_string(a[2].as_long()));
+            return a[0];
+        });
+    vm_.register_native("Landroid/content/SharedPreferences$Editor;", "putFloat", "(Ljava/lang/String;F)Landroid/content/SharedPreferences$Editor;",
+        [get_sp_peer](DalvikVM& v, const std::vector<Value>& a) {
+            get_sp_peer(a)->put_string(v.get_string(a[1].obj), std::to_string(a[2].as_float()));
             return a[0];
         });
     vm_.register_native("Landroid/content/SharedPreferences$Editor;", "apply", "()V",
@@ -937,10 +1193,58 @@ void AndroidRuntime::register_android_framework() {
             if (a.size() >= 2 && a[0].obj && a[1].obj && a[0].obj->native_peer && a[1].obj->native_peer) {
                 auto p = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
                 auto c = std::static_pointer_cast<ViewNode>(a[1].obj->native_peer);
-                p->add_child(c);
+                auto it = std::find(p->children.begin(), p->children.end(), c);
+                if (it == p->children.end()) {
+                    c->parent = p;
+                    if (a.size() >= 3 && a[2].kind == ValKind::Int) {
+                        int idx = a[2].as_int();
+                        if (idx >= 0 && static_cast<size_t>(idx) <= p->children.size()) {
+                            p->children.insert(p->children.begin() + idx, c);
+                        } else {
+                            p->children.push_back(c);
+                        }
+                    } else {
+                        p->children.push_back(c);
+                    }
+                    request_redraw();
+                }
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/ViewGroup;", "removeView", "(Landroid/view/View;)V",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj && a[0].obj->native_peer && a[1].obj->native_peer) {
+                auto p = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                auto c = std::static_pointer_cast<ViewNode>(a[1].obj->native_peer);
+                auto it = std::find(p->children.begin(), p->children.end(), c);
+                if (it != p->children.end()) {
+                    p->children.erase(it);
+                    c->parent.reset();
+                    request_redraw();
+                }
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/ViewGroup;", "removeAllViews", "()V",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                auto p = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                for (auto& c : p->children) c->parent.reset();
+                p->children.clear();
                 request_redraw();
             }
             return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/ViewGroup;", "indexOfChild", "(Landroid/view/View;)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj && a[0].obj->native_peer && a[1].obj->native_peer) {
+                auto p = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                auto c = std::static_pointer_cast<ViewNode>(a[1].obj->native_peer);
+                for (size_t i = 0; i < p->children.size(); ++i) {
+                    if (p->children[i] == c) return Value::from_int(static_cast<int32_t>(i));
+                }
+            }
+            return Value::from_int(-1);
         });
     vm_.register_native("Landroid/widget/LinearLayout;", "setOrientation", "(I)V",
         [](DalvikVM&, const std::vector<Value>& a) {
@@ -995,18 +1299,215 @@ void AndroidRuntime::register_android_framework() {
             }
             return Value::null_val();
         });
+    vm_.register_native("Landroid/view/View;", "getVisibility", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                return Value::from_int(n->gone ? 8 : (n->visible ? 0 : 4));
+            }
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/view/View;", "getParent", "()Landroid/view/ViewParent;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                if (auto p = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->parent.lock()) {
+                    return Value::from_obj(p->vm_object);
+                }
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/View;", "setEnabled", "(Z)V",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[0].obj->native_peer) {
+                std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->enabled = (a[1].as_int() != 0);
+                request_redraw();
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/View;", "isEnabled", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                return Value::from_bool(std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->enabled);
+            }
+            return Value::from_bool(true);
+        });
+    vm_.register_native("Landroid/view/View;", "setClickable", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/view/View;", "setAlpha", "(F)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/view/View;", "setScaleX", "(F)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/view/View;", "setScaleY", "(F)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/view/View;", "performClick", "()Z",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                if (n->native_on_click) n->native_on_click(*n);
+                if (n->click_listener) {
+                    v.invoke_method(n->click_listener->class_desc, "onClick", "(Landroid/view/View;)V",
+                                    {Value::from_obj(n->click_listener), a[0]}, true);
+                    if (v.has_exception()) v.take_exception();
+                    request_redraw();
+                    return Value::from_bool(true);
+                }
+            }
+            return Value::from_bool(false);
+        });
 
-    // TextView / EditText
-    vm_.register_native("Landroid/widget/TextView;", "setText", "",
+    // CompoundButton (CheckBox / Switch / ToggleButton)
+    vm_.register_native("Landroid/widget/CompoundButton;", "setOnCheckedChangeListener",
+        "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("__checked_listener__", a[1]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/widget/CompoundButton;", "isChecked", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                return Value::from_bool(std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->checked);
+            }
+            return Value::from_bool(false);
+        });
+    vm_.register_native("Landroid/widget/CompoundButton;", "setChecked", "(Z)V",
         [this](DalvikVM& v, const std::vector<Value>& a) {
             if (a.size() >= 2 && a[0].obj && a[0].obj->native_peer) {
                 auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                bool chk = (a[1].as_int() != 0);
+                if (n->checked != chk) {
+                    n->checked = chk;
+                    auto cb = a[0].obj->get_field("__checked_listener__");
+                    if (!cb.is_null() && cb.obj) {
+                        v.invoke_method(cb.obj->class_desc, "onCheckedChanged",
+                                        "(Landroid/widget/CompoundButton;Z)V",
+                                        {cb, a[0], Value::from_bool(chk)}, true);
+                        if (v.has_exception()) v.take_exception();
+                    }
+                    request_redraw();
+                }
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/widget/CompoundButton;", "toggle", "()V",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                n->checked = !n->checked;
+                auto cb = a[0].obj->get_field("__checked_listener__");
+                if (!cb.is_null() && cb.obj) {
+                    v.invoke_method(cb.obj->class_desc, "onCheckedChanged",
+                                    "(Landroid/widget/CompoundButton;Z)V",
+                                    {cb, a[0], Value::from_bool(n->checked)}, true);
+                    if (v.has_exception()) v.take_exception();
+                }
+                request_redraw();
+            }
+            return Value::null_val();
+        });
+
+    // TextView / EditText & Editable / TextWatcher
+    vm_.ensure_class("Landroid/text/Editable;", "Ljava/lang/CharSequence;");
+    vm_.ensure_class("Landroid/text/SpannableStringBuilder;", "Ljava/lang/String;");
+    vm_.register_native("Landroid/text/SpannableStringBuilder;", "toString", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return Value::from_obj(v.new_string(!a.empty() ? v.get_string(a[0].obj) : ""));
+        });
+    auto fire_text_watchers = [](DalvikVM& v, const ObjPtr& tv, const std::string& old_s, const std::string& new_s) {
+        if (!tv || old_s == new_s) return;
+        static thread_local int tw_depth = 0;
+        if (tw_depth >= 4) return;
+        Value tws = tv->get_field("__tws__");
+        if (tws.kind != ValKind::Object || !tws.obj || tws.obj->array_elems.empty()) return;
+        ++tw_depth;
+        auto listeners = tws.obj->array_elems; // snapshot in case listener mutates list
+        auto old_str = v.new_string(old_s);
+        auto ed = v.new_object("Landroid/text/SpannableStringBuilder;");
+        ed->str_val = new_s;
+        int32_t old_len = static_cast<int32_t>(old_s.size());
+        int32_t new_len = static_cast<int32_t>(new_s.size());
+        for (const auto& lw : listeners) {
+            if (lw.kind != ValKind::Object || !lw.obj) continue;
+            v.invoke_method(lw.obj->class_desc, "beforeTextChanged", "(Ljava/lang/CharSequence;III)V",
+                            {lw, Value::from_obj(old_str), Value::from_int(0), Value::from_int(old_len), Value::from_int(new_len)}, true);
+            if (v.has_exception()) (void)v.take_exception();
+            v.invoke_method(lw.obj->class_desc, "onTextChanged", "(Ljava/lang/CharSequence;III)V",
+                            {lw, Value::from_obj(ed), Value::from_int(0), Value::from_int(old_len), Value::from_int(new_len)}, true);
+            if (v.has_exception()) (void)v.take_exception();
+            v.invoke_method(lw.obj->class_desc, "afterTextChanged", "(Landroid/text/Editable;)V",
+                            {lw, Value::from_obj(ed)}, true);
+            if (v.has_exception()) (void)v.take_exception();
+        }
+        --tw_depth;
+    };
+    vm_.register_native("Landroid/widget/TextView;", "addTextChangedListener", "(Landroid/text/TextWatcher;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                Value tws = a[0].obj->get_field("__tws__");
+                if (tws.kind != ValKind::Object || !tws.obj) {
+                    tws = Value::from_obj(v.new_object("Ljava/util/ArrayList;"));
+                    a[0].obj->set_field("__tws__", tws);
+                }
+                for (const auto& e : tws.obj->array_elems) {
+                    if (e.obj == a[1].obj) return Value::null_val();
+                }
+                tws.obj->array_elems.push_back(a[1]);
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/widget/TextView;", "removeTextChangedListener", "(Landroid/text/TextWatcher;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                Value tws = a[0].obj->get_field("__tws__");
+                if (tws.kind == ValKind::Object && tws.obj) {
+                    auto& elems = tws.obj->array_elems;
+                    elems.erase(std::remove_if(elems.begin(), elems.end(),
+                        [&](const Value& e) { return e.obj == a[1].obj; }), elems.end());
+                }
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/widget/TextView;", "setText", "",
+        [this, fire_text_watchers](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[0].obj->native_peer) {
+                auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                std::string old_s = n->text;
                 if (a[1].kind == ValKind::Int) {
                     n->text = apk_.resources().resolve_string(static_cast<uint32_t>(a[1].as_int()), "");
                 } else {
                     n->text = v.to_string(a[1]);
                 }
+                a[0].obj->set_field("__sel__", Value::from_int(static_cast<int32_t>(n->text.size())));
                 request_redraw();
+                fire_text_watchers(v, a[0].obj, old_s, n->text);
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/widget/TextView;", "length", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                return Value::from_int(static_cast<int32_t>(std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->text.size()));
+            }
+            return Value::from_int(0);
+        });
+    auto get_sel_fn = [](DalvikVM&, const std::vector<Value>& a) {
+        if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+            auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+            int32_t len = static_cast<int32_t>(n->text.size());
+            if (a[0].obj->fields.count("__sel__")) {
+                return Value::from_int(std::clamp(a[0].obj->get_field("__sel__").as_int(), 0, len));
+            }
+            return Value::from_int(len);
+        }
+        return Value::from_int(0);
+    };
+    vm_.register_native("Landroid/widget/TextView;", "getSelectionStart", "()I", get_sel_fn);
+    vm_.register_native("Landroid/widget/TextView;", "getSelectionEnd", "()I", get_sel_fn);
+    vm_.register_native("Landroid/widget/EditText;", "setSelection", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[0].obj->native_peer) {
+                auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                int32_t pos = std::clamp(a.back().as_int(), 0, static_cast<int32_t>(n->text.size()));
+                a[0].obj->set_field("__sel__", Value::from_int(pos));
             }
             return Value::null_val();
         });
@@ -1105,6 +1606,12 @@ void AndroidRuntime::register_android_framework() {
         [main_looper](DalvikVM&, const std::vector<Value>&) { return Value::from_obj(main_looper); });
     vm_.register_native("Landroid/os/Handler;", "postDelayed", "(Ljava/lang/Runnable;J)Z",
         [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm_.register_native("Landroid/os/Handler;", "createAsync", "(Landroid/os/Looper;)Landroid/os/Handler;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto h = v.new_object("Landroid/os/Handler;");
+            if (!a.empty()) h->set_field("looper", a[0]);
+            return Value::from_obj(h);
+        });
 
     // Build / SystemClock / Environment
     vm_.set_static_field("Landroid/os/Build$VERSION;", "SDK_INT", Value::from_int(33));
@@ -1142,6 +1649,26 @@ void AndroidRuntime::register_android_framework() {
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/content/res/Resources$Theme;")); });
     vm_.register_native("Landroid/content/Context;", "getPackageManager", "()Landroid/content/pm/PackageManager;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/content/pm/PackageManager;")); });
+    vm_.register_native("Landroid/content/Context;", "getAssets", "()Landroid/content/res/AssetManager;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/content/res/AssetManager;")); });
+    vm_.register_native("Landroid/content/res/AssetManager;", "open", "",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            auto is = v.new_object("Ljava/io/ByteArrayInputStream;");
+            if (a.size() >= 2) {
+                std::string asset = v.get_string(a[1].obj);
+                std::vector<uint8_t> bytes;
+                if (!apk_.read_file("assets/" + asset, bytes)) {
+                    apk_.read_file(asset, bytes);
+                }
+                if (bytes.empty()) {
+                    v.throw_exception("Ljava/io/FileNotFoundException;", asset);
+                    return Value::null_val();
+                }
+                is->str_val.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                is->set_field("pos", Value::from_int(0));
+            }
+            return Value::from_obj(is);
+        });
     vm_.register_native("Landroid/content/Context;", "getFilesDir", "()Ljava/io/File;",
         [this](DalvikVM& v, const std::vector<Value>&) {
             auto f = v.new_object("Ljava/io/File;");
@@ -1178,8 +1705,11 @@ void AndroidRuntime::register_android_framework() {
             if (svc == "batterymanager")  return Value::from_obj(v.new_object("Landroid/os/BatteryManager;"));
             if (svc == "camera")          return Value::from_obj(v.new_object("Landroid/hardware/camera2/CameraManager;"));
             if (svc == "location")        return Value::from_obj(v.new_object("Landroid/location/LocationManager;"));
+            if (svc == "usb")             return Value::from_obj(v.new_object("Landroid/hardware/usb/UsbManager;"));
             return Value::from_obj(v.new_object("Ljava/lang/Object;"));
         });
+    vm_.register_native("Landroid/hardware/usb/UsbManager;", "getDeviceList", "()Ljava/util/HashMap;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Ljava/util/HashMap;")); });
     vm_.register_native("Landroid/content/Context;", "obtainStyledAttributes", "",
         [](DalvikVM& v, const std::vector<Value>& a) {
             auto ta = v.new_object("Landroid/content/res/TypedArray;");
@@ -1348,6 +1878,215 @@ void AndroidRuntime::register_android_framework() {
         [](DalvikVM&, const std::vector<Value>& a) { return a.empty() ? Value::null_val() : a[0]; });
     vm_.register_native("Landroid/app/FragmentTransaction;", "commit", "()I",
         [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(1); });
+
+    // Bundle / BaseBundle & Choreographer (DataBinding + Fragment state persistence)
+    vm_.ensure_class("Landroid/os/BaseBundle;", "Ljava/lang/Object;");
+    vm_.ensure_class("Landroid/os/Bundle;", "Landroid/os/BaseBundle;");
+    vm_.register_native("Landroid/os/BaseBundle;", "containsKey", "(Ljava/lang/String;)Z",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                std::string k = v.get_string(a[1].obj);
+                return Value::from_bool(a[0].obj->fields.count(k) > 0);
+            }
+            return Value::from_bool(false);
+        });
+    vm_.register_native("Landroid/os/BaseBundle;", "isEmpty", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return Value::from_bool(a.empty() || !a[0].obj || a[0].obj->fields.empty());
+        });
+    auto bundle_put = [](DalvikVM& v, const std::vector<Value>& a) {
+        if (a.size() >= 3 && a[0].obj && a[1].obj) {
+            std::string k = v.get_string(a[1].obj);
+            if (!a[2].is_null()) a[0].obj->set_field(k, a[2]);
+            else a[0].obj->fields.erase(k);
+        }
+        return Value::null_val();
+    };
+    auto bundle_get_obj = [](DalvikVM& v, const std::vector<Value>& a) {
+        if (a.size() >= 2 && a[0].obj && a[1].obj) {
+            std::string k = v.get_string(a[1].obj);
+            auto it = a[0].obj->fields.find(k);
+            if (it != a[0].obj->fields.end()) return it->second;
+        }
+        return Value::null_val();
+    };
+    vm_.register_native("Landroid/os/BaseBundle;", "putString", "(Ljava/lang/String;Ljava/lang/String;)V", bundle_put);
+    vm_.register_native("Landroid/os/BaseBundle;", "getString", "(Ljava/lang/String;)Ljava/lang/String;", bundle_get_obj);
+    vm_.register_native("Landroid/os/BaseBundle;", "putInt", "(Ljava/lang/String;I)V", bundle_put);
+    vm_.register_native("Landroid/os/BaseBundle;", "putBoolean", "(Ljava/lang/String;Z)V", bundle_put);
+    vm_.register_native("Landroid/os/BaseBundle;", "getBoolean", "(Ljava/lang/String;)Z",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                auto it = a[0].obj->fields.find(v.get_string(a[1].obj));
+                if (it != a[0].obj->fields.end()) return Value::from_bool(it->second.as_int() != 0);
+            }
+            return Value::from_bool(false);
+        });
+    vm_.register_native("Landroid/os/BaseBundle;", "getBoolean", "(Ljava/lang/String;Z)Z",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                auto it = a[0].obj->fields.find(v.get_string(a[1].obj));
+                if (it != a[0].obj->fields.end()) return Value::from_bool(it->second.as_int() != 0);
+            }
+            return Value::from_bool(a.size() >= 3 ? (a[2].as_int() != 0) : false);
+        });
+    vm_.register_native("Landroid/os/BaseBundle;", "getInt", "(Ljava/lang/String;)I",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                auto it = a[0].obj->fields.find(v.get_string(a[1].obj));
+                if (it != a[0].obj->fields.end()) return Value::from_int(it->second.as_int());
+            }
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/os/BaseBundle;", "getInt", "(Ljava/lang/String;I)I",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                auto it = a[0].obj->fields.find(v.get_string(a[1].obj));
+                if (it != a[0].obj->fields.end()) return Value::from_int(it->second.as_int());
+            }
+            return Value::from_int(a.size() >= 3 ? a[2].as_int() : 0);
+        });
+    vm_.register_native("Landroid/content/Context;", "getColor", "(I)I",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t id = a.size() >= 2 ? static_cast<uint32_t>(a[1].as_int()) : 0;
+            uint32_t col = apk_.resources().resolve_color(id, 0xFF0F172A);
+            return Value::from_int(static_cast<int32_t>(col));
+        });
+    vm_.register_native("Landroid/os/Bundle;", "putBundle", "(Ljava/lang/String;Landroid/os/Bundle;)V", bundle_put);
+    vm_.register_native("Landroid/os/Bundle;", "getBundle", "(Ljava/lang/String;)Landroid/os/Bundle;", bundle_get_obj);
+    vm_.register_native("Landroid/os/Bundle;", "putParcelable", "(Ljava/lang/String;Landroid/os/Parcelable;)V", bundle_put);
+    vm_.register_native("Landroid/os/Bundle;", "getParcelable", "(Ljava/lang/String;)Landroid/os/Parcelable;", bundle_get_obj);
+
+    vm_.register_native("Landroid/view/Choreographer;", "getInstance", "()Landroid/view/Choreographer;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Landroid/view/Choreographer;"));
+        });
+    vm_.register_native("Landroid/view/Choreographer;", "postFrameCallback", "(Landroid/view/Choreographer$FrameCallback;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            static thread_local int depth = 0;
+            if (a.size() >= 2 && a[1].obj && depth < 4) {
+                ++depth;
+                v.invoke_method(a[1].obj->class_desc, "doFrame", "(J)V", {a[1], Value::from_long(16666667LL)}, true);
+                --depth;
+            }
+            return Value::null_val();
+        });
+
+    // ClassLoader / URL / ServiceLoader (Kotlin Coroutines MainDispatcherFactory + SPI discovery from APK)
+    vm_.register_native("Ljava/lang/Class;", "getClassLoader", "()Ljava/lang/ClassLoader;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljava/lang/ClassLoader;"));
+        });
+    vm_.register_native("Ljava/lang/ClassLoader;", "getSystemClassLoader", "()Ljava/lang/ClassLoader;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljava/lang/ClassLoader;"));
+        });
+    vm_.register_native("Ljava/lang/ClassLoader;", "getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            std::string path = (a.size() >= 2 && a[1].obj) ? v.get_string(a[1].obj) : "";
+            if (!path.empty() && path.front() == '/') path.erase(path.begin());
+            std::vector<uint8_t> bytes;
+            if (!apk_.read_file(path, bytes)) return Value::null_val();
+            auto is = v.new_object("Ljava/io/ByteArrayInputStream;");
+            auto barr = v.new_array("[B", bytes.size());
+            for (size_t i = 0; i < bytes.size(); ++i) barr->array_elems[i] = Value::from_int(static_cast<int8_t>(bytes[i]));
+            is->set_field("buf", Value::from_obj(barr));
+            is->set_field("pos", Value::from_int(0));
+            return Value::from_obj(is);
+        });
+    vm_.register_native("Ljava/lang/ClassLoader;", "getResources", "(Ljava/lang/String;)Ljava/util/Enumeration;",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            std::string path = (a.size() >= 2 && a[1].obj) ? v.get_string(a[1].obj) : "";
+            if (!path.empty() && path.front() == '/') path.erase(path.begin());
+            auto en = v.new_object("Ljava/util/Enumeration;");
+            en->set_field("idx", Value::from_int(0));
+            if (apk_.zip().has_entry(path)) {
+                auto u = v.new_object("Ljava/net/URL;");
+                u->str_val = path;
+                en->array_elems.push_back(Value::from_obj(u));
+            }
+            return Value::from_obj(en);
+        });
+    vm_.register_native("Ljava/util/Enumeration;", "hasMoreElements", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::from_bool(false);
+            int idx = a[0].obj->get_field("idx").as_int();
+            return Value::from_bool(idx >= 0 && static_cast<size_t>(idx) < a[0].obj->array_elems.size());
+        });
+    vm_.register_native("Ljava/util/Enumeration;", "nextElement", "()Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            int idx = a[0].obj->get_field("idx").as_int();
+            if (idx >= 0 && static_cast<size_t>(idx) < a[0].obj->array_elems.size()) {
+                a[0].obj->set_field("idx", Value::from_int(idx + 1));
+                return a[0].obj->array_elems[static_cast<size_t>(idx)];
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Ljava/net/URL;", "openStream", "()Ljava/io/InputStream;",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            std::string path = (!a.empty() && a[0].obj) ? a[0].obj->str_val : "";
+            std::vector<uint8_t> bytes;
+            if (!apk_.read_file(path, bytes)) return Value::null_val();
+            auto is = v.new_object("Ljava/io/ByteArrayInputStream;");
+            auto barr = v.new_array("[B", bytes.size());
+            for (size_t i = 0; i < bytes.size(); ++i) barr->array_elems[i] = Value::from_int(static_cast<int8_t>(bytes[i]));
+            is->set_field("buf", Value::from_obj(barr));
+            is->set_field("pos", Value::from_int(0));
+            return Value::from_obj(is);
+        });
+    vm_.register_native("Ljava/net/URL;", "toExternalForm", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            std::string p = (!a.empty() && a[0].obj) ? a[0].obj->str_val : "";
+            return Value::from_obj(v.new_string("jar:file:/apk!/" + p));
+        });
+    vm_.register_native("Ljava/net/URLConnection;", "getInputStream", "()Ljava/io/InputStream;",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            std::string path = (!a.empty() && a[0].obj) ? a[0].obj->str_val : "";
+            std::vector<uint8_t> bytes;
+            if (!apk_.read_file(path, bytes)) return Value::null_val();
+            auto is = v.new_object("Ljava/io/ByteArrayInputStream;");
+            auto barr = v.new_array("[B", bytes.size());
+            for (size_t i = 0; i < bytes.size(); ++i) barr->array_elems[i] = Value::from_int(static_cast<int8_t>(bytes[i]));
+            is->set_field("buf", Value::from_obj(barr));
+            is->set_field("pos", Value::from_int(0));
+            return Value::from_obj(is);
+        });
+    auto sl_load = [this](DalvikVM& v, const std::vector<Value>& a) {
+        auto sl = v.new_object("Ljava/util/ServiceLoader;");
+        auto list = v.new_object("Ljava/util/ArrayList;");
+        if (!a.empty() && a[0].obj) {
+            std::string svc = DalvikVM::desc_to_java_name(a[0].obj->str_val);
+            std::vector<uint8_t> raw;
+            if (apk_.read_file("META-INF/services/" + svc, raw)) {
+                std::istringstream iss(std::string(raw.begin(), raw.end()));
+                std::string line;
+                while (std::getline(iss, line)) {
+                    if (auto hash = line.find('#'); hash != std::string::npos) line.resize(hash);
+                    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+                    size_t st = line.find_first_not_of(" \t");
+                    if (st != std::string::npos) {
+                        std::string impl_desc = DalvikVM::java_name_to_desc(line.substr(st));
+                        auto inst = v.new_object(impl_desc);
+                        v.invoke_method(impl_desc, "<init>", "()V", {Value::from_obj(inst)}, false);
+                        if (v.has_exception()) (void)v.take_exception();
+                        list->array_elems.push_back(Value::from_obj(inst));
+                    }
+                }
+            }
+        }
+        sl->set_field("providers", Value::from_obj(list));
+        return Value::from_obj(sl);
+    };
+    vm_.register_native("Ljava/util/ServiceLoader;", "load", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;", sl_load);
+    vm_.register_native("Ljava/util/ServiceLoader;", "load", "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;", sl_load);
+    vm_.register_native("Ljava/util/ServiceLoader;", "loadInstalled", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;", sl_load);
+    vm_.register_native("Ljava/util/ServiceLoader;", "iterator", "()Ljava/util/Iterator;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            Value list = (!a.empty() && a[0].obj) ? a[0].obj->get_field("providers") : Value::null_val();
+            if (list.is_null()) list = Value::from_obj(v.new_object("Ljava/util/ArrayList;"));
+            return v.invoke_method("Ljava/util/ArrayList;", "iterator", "()Ljava/util/Iterator;", {list}, true);
+        });
     vm_.register_native("Landroid/content/res/Resources;", "getResourceName", "(I)Ljava/lang/String;",
         [this](DalvikVM& v, const std::vector<Value>& a) {
             uint32_t id = a.size() >= 2 ? static_cast<uint32_t>(a[1].as_int()) : 0;
@@ -1366,6 +2105,10 @@ void AndroidRuntime::register_android_framework() {
     // LayoutInflater (CRITICAL for ViewBinding in modern Kotlin/AndroidX apps!)
     vm_.register_native("Landroid/view/LayoutInflater;", "from", "(Landroid/content/Context;)Landroid/view/LayoutInflater;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/view/LayoutInflater;")); });
+    vm_.register_native("Landroid/view/LayoutInflater;", "cloneInContext", "(Landroid/content/Context;)Landroid/view/LayoutInflater;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/view/LayoutInflater;")); });
+    vm_.register_native("Landroid/view/LayoutInflater;", "setFactory2", "(Landroid/view/LayoutInflater$Factory2;)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
     vm_.register_native("Landroid/view/LayoutInflater;", "inflate", "",
         [this](DalvikVM& v, const std::vector<Value>& a) {
             if (a.size() >= 2) {
@@ -1380,6 +2123,7 @@ void AndroidRuntime::register_android_framework() {
                                 std::static_pointer_cast<ViewNode>(a[2].obj->native_peer)->add_child(node);
                             }
                         }
+                        init_special_views(node);
                         return Value::from_obj(node->vm_object);
                     }
                 }
@@ -1390,6 +2134,23 @@ void AndroidRuntime::register_android_framework() {
             empty->vm_object->native_peer = empty;
             return Value::from_obj(empty->vm_object);
         });
+
+    vm_.register_native("Landroid/view/ViewConfiguration;", "get", "(Landroid/content/Context;)Landroid/view/ViewConfiguration;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Landroid/view/ViewConfiguration;"));
+        });
+    vm_.register_native("Landroid/view/ViewConfiguration;", "getScaledTouchSlop", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(8); });
+    vm_.register_native("Landroid/view/ViewConfiguration;", "getScaledPagingTouchSlop", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(16); });
+    vm_.register_native("Landroid/view/ViewConfiguration;", "getScaledMinimumFlingVelocity", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(50); });
+    vm_.register_native("Landroid/view/ViewConfiguration;", "getScaledMaximumFlingVelocity", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(8000); });
+    vm_.register_native("Landroid/view/ViewConfiguration;", "getScaledHorizontalScrollFactor", "()F",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_float(64.0f); });
+    vm_.register_native("Landroid/view/ViewConfiguration;", "getScaledVerticalScrollFactor", "()F",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_float(64.0f); });
 
     // View.findViewById (CRITICAL for ViewBinding!)
     vm_.register_native("Landroid/view/View;", "findViewById", "(I)Landroid/view/View;",
@@ -1467,6 +2228,20 @@ void AndroidRuntime::register_android_framework() {
             auto sp = v.new_object("Landroid/content/SharedPreferences;");
             sp->native_peer = get_shared_prefs("activity");
             return Value::from_obj(sp);
+        });
+    vm_.register_native("Landroid/view/Window;", "peekDecorView", "()Landroid/view/View;",
+        [this](DalvikVM&, const std::vector<Value>&) {
+            if (root_view_ && root_view_->vm_object) return Value::from_obj(root_view_->vm_object);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/view/Window;", "findViewById", "(I)Landroid/view/View;",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && root_view_) {
+                if (auto found = root_view_->find_by_id(static_cast<uint32_t>(a[1].as_int()))) {
+                    return Value::from_obj(found->vm_object);
+                }
+            }
+            return Value::null_val();
         });
     vm_.register_native("Landroid/view/Window;", "getDecorView", "()Landroid/view/View;",
         [this](DalvikVM& v, const std::vector<Value>&) {
@@ -1929,21 +2704,12 @@ void AndroidRuntime::register_android_framework() {
         if (a.size() >= 2 && a[1].obj) {
             std::string tdesc = v.get_string(a[1].obj->get_field("targetDesc").obj);
             if (!tdesc.empty() && v.has_class(tdesc)) {
-                OG_LOGI("AndroidRuntime", "Navigating via Intent to Activity: " + tdesc);
                 auto prev_root = root_view_;
-                root_view_.reset();
-                focused_view_.reset();
-                current_activity_ = v.new_object(tdesc);
-                v.invoke_method(tdesc, "<init>", "()V", {Value::from_obj(current_activity_)}, false);
-                if (v.has_exception()) v.take_exception();
-                v.invoke_method(tdesc, "onCreate", "(Landroid/os/Bundle;)V",
-                                {Value::from_obj(current_activity_), Value::null_val()}, true);
-                if (v.has_exception()) v.take_exception();
-                v.invoke_method(tdesc, "onStart", "()V", {Value::from_obj(current_activity_)}, true);
-                if (v.has_exception()) v.take_exception();
-                v.invoke_method(tdesc, "onResume", "()V", {Value::from_obj(current_activity_)}, true);
-                if (v.has_exception()) v.take_exception();
-                if (!root_view_) root_view_ = prev_root;
+                auto prev_act = current_activity_;
+                if (!launch_activity_class(tdesc) || !root_view_) {
+                    root_view_ = prev_root;
+                    current_activity_ = prev_act;
+                }
                 request_redraw();
             }
         }

@@ -244,9 +244,9 @@ bool ShellIntegration::uninstall_application(bool interactive, bool purge_app_da
     std::string lnk = get_start_menu_shortcut_path();
     if (!lnk.empty()) std::filesystem::remove(fs_path(lnk), ec);
 
-    // 4. Optionally delete saved %LOCALAPPDATA%\ShvungUp data
+    // 4. Optionally delete saved %LOCALAPPDATA%\ShvungUp data (including all profiles)
     if (purge_app_data) {
-        auto data_root = fs_path(HardwareBridge::get_app_data_dir("_system")).parent_path().parent_path();
+        auto data_root = fs_path(HardwareBridge::get_root_data_dir());
         if (std::filesystem::exists(data_root, ec)) {
             std::filesystem::remove_all(data_root, ec);
         }

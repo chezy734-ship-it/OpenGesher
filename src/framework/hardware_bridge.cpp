@@ -17,8 +17,100 @@ namespace {
 HardwareBridgeSettings g_hw_settings;
 bool g_hw_settings_loaded = false;
 
+std::string g_active_profile_id = "personal";
+std::vector<UserProfile> g_profiles;
+bool g_profiles_loaded = false;
+
+std::string sanitize_id(const std::string& raw, const std::string& fallback) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char c : raw) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (std::isalnum(uc) || c == '.' || c == '_' || c == '-') out.push_back(c);
+    }
+    return out.empty() ? fallback : out;
+}
+
+std::string root_data_dir_internal() {
+    wchar_t path[MAX_PATH]{};
+    std::string base = "./shvungup_data";
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
+        base = wide_to_utf8(path) + "\\ShvungUp";
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(fs_path(base), ec);
+    return base;
+}
+
 std::string settings_file_path() {
-    return HardwareBridge::get_app_data_dir("_system") + "\\hardware_bridge.ini";
+    std::string dir = root_data_dir_internal() + "\\_global";
+    std::error_code ec;
+    std::filesystem::create_directories(fs_path(dir), ec);
+    return dir + "\\hardware_bridge.ini";
+}
+
+std::string legacy_settings_file_path() {
+    return root_data_dir_internal() + "\\apps\\_system\\hardware_bridge.ini";
+}
+
+std::string profiles_file_path() {
+    return root_data_dir_internal() + "\\profiles.ini";
+}
+
+void save_profiles_unlocked() {
+    std::ofstream f(fs_path(profiles_file_path()), std::ios::trunc);
+    if (!f) return;
+    f << "active=" << g_active_profile_id << "\n";
+    for (const auto& p : g_profiles) {
+        f << "profile." << p.id << "=" << p.display_name << "\n";
+    }
+}
+
+void ensure_profiles_loaded() {
+    if (g_profiles_loaded) return;
+    g_profiles_loaded = true;
+    g_profiles.clear();
+    g_active_profile_id = "personal";
+
+    std::ifstream f(fs_path(profiles_file_path()));
+    bool file_existed = static_cast<bool>(f);
+    if (f) {
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq);
+            std::string v = line.substr(eq + 1);
+            if (k == "active") {
+                g_active_profile_id = sanitize_id(v, "personal");
+            } else if (k.rfind("profile.", 0) == 0) {
+                std::string pid = sanitize_id(k.substr(8), "");
+                if (!pid.empty() && !v.empty()) {
+                    bool dup = false;
+                    for (const auto& ex : g_profiles) if (ex.id == pid) dup = true;
+                    if (!dup) g_profiles.push_back({pid, v});
+                }
+            }
+        }
+    }
+
+    auto has_id = [](const std::string& id) {
+        for (const auto& p : g_profiles) if (p.id == id) return true;
+        return false;
+    };
+    if (!has_id("personal")) {
+        g_profiles.insert(g_profiles.begin(), {"personal", "Personal (אישי)"});
+    }
+    if (!file_existed && !has_id("work")) {
+        g_profiles.push_back({"work", "Work (עבודה)"});
+    }
+    if (!has_id(g_active_profile_id)) {
+        g_active_profile_id = "personal";
+    }
+    if (!file_existed) {
+        save_profiles_unlocked();
+    }
 }
 
 std::string format_mac_bytes(const uint8_t* b, size_t len) {
@@ -38,13 +130,21 @@ HardwareBridgeSettings& HardwareBridge::settings() {
 void HardwareBridge::load_settings() {
     g_hw_settings_loaded = true;
     std::ifstream f(fs_path(settings_file_path()));
+    if (!f) f.open(fs_path(legacy_settings_file_path()));
     if (!f) return;
     std::string line;
     while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string k = line.substr(0, eq);
-        bool val = (line.substr(eq + 1) != "0");
+        std::string raw = line.substr(eq + 1);
+        if (k == "zoom") {
+            try { g_hw_settings.app_zoom_percent = std::clamp(std::stoi(raw), 50, 250); }
+            catch (...) {}
+            continue;
+        }
+        bool val = (raw != "0");
         if (k == "wifi") g_hw_settings.wifi_enabled = val;
         else if (k == "bluetooth") g_hw_settings.bluetooth_enabled = val;
         else if (k == "camera") g_hw_settings.camera_enabled = val;
@@ -58,13 +158,101 @@ void HardwareBridge::load_settings() {
 void HardwareBridge::save_settings() {
     std::ofstream f(fs_path(settings_file_path()), std::ios::trunc);
     if (!f) return;
+    g_hw_settings.app_zoom_percent = std::clamp(g_hw_settings.app_zoom_percent, 50, 250);
     f << "wifi=" << (g_hw_settings.wifi_enabled ? 1 : 0) << "\n"
       << "bluetooth=" << (g_hw_settings.bluetooth_enabled ? 1 : 0) << "\n"
       << "camera=" << (g_hw_settings.camera_enabled ? 1 : 0) << "\n"
       << "audio=" << (g_hw_settings.audio_enabled ? 1 : 0) << "\n"
       << "location=" << (g_hw_settings.location_enabled ? 1 : 0) << "\n"
       << "clipboard=" << (g_hw_settings.clipboard_enabled ? 1 : 0) << "\n"
-      << "gms=" << (g_hw_settings.gms_enabled ? 1 : 0) << "\n";
+      << "gms=" << (g_hw_settings.gms_enabled ? 1 : 0) << "\n"
+      << "zoom=" << g_hw_settings.app_zoom_percent << "\n";
+}
+
+std::string HardwareBridge::get_root_data_dir() {
+    return root_data_dir_internal();
+}
+
+std::vector<UserProfile> HardwareBridge::list_profiles() {
+    ensure_profiles_loaded();
+    return g_profiles;
+}
+
+std::string HardwareBridge::active_profile_id() {
+    ensure_profiles_loaded();
+    return g_active_profile_id;
+}
+
+std::string HardwareBridge::active_profile_name() {
+    ensure_profiles_loaded();
+    for (const auto& p : g_profiles) {
+        if (p.id == g_active_profile_id) return p.display_name;
+    }
+    return g_active_profile_id;
+}
+
+bool HardwareBridge::set_active_profile(const std::string& profile_id, bool persist) {
+    ensure_profiles_loaded();
+    std::string pid = sanitize_id(profile_id, "personal");
+    bool exists = false;
+    for (const auto& p : g_profiles) if (p.id == pid) exists = true;
+    if (!exists) return false;
+    g_active_profile_id = pid;
+    if (persist) save_profiles_unlocked();
+    return true;
+}
+
+bool HardwareBridge::create_profile(const std::string& profile_id, const std::string& display_name) {
+    ensure_profiles_loaded();
+    std::string pid = sanitize_id(profile_id, "");
+    if (pid.empty()) return false;
+    std::string dname = display_name.empty() ? pid : display_name;
+    bool updated = false;
+    for (auto& p : g_profiles) {
+        if (p.id == pid) {
+            p.display_name = dname;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) g_profiles.push_back({pid, dname});
+    std::error_code ec;
+    if (pid != "personal") {
+        std::filesystem::create_directories(fs_path(root_data_dir_internal() + "\\profiles\\" + pid + "\\apps"), ec);
+    }
+    save_profiles_unlocked();
+    return true;
+}
+
+bool HardwareBridge::delete_profile(const std::string& profile_id) {
+    ensure_profiles_loaded();
+    std::string pid = sanitize_id(profile_id, "");
+    if (pid.empty() || pid == "personal") return false;
+    auto it = std::remove_if(g_profiles.begin(), g_profiles.end(),
+                             [&](const UserProfile& p) { return p.id == pid; });
+    if (it == g_profiles.end()) return false;
+    g_profiles.erase(it, g_profiles.end());
+    std::error_code ec;
+    std::filesystem::remove_all(fs_path(root_data_dir_internal() + "\\profiles\\" + pid), ec);
+    if (g_active_profile_id == pid) g_active_profile_id = "personal";
+    save_profiles_unlocked();
+    return true;
+}
+
+bool HardwareBridge::set_google_account(const std::string& email, const std::string& display_name) {
+    std::string cfg = get_app_data_dir("_system") + "\\google_account.ini";
+    if (email.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(fs_path(cfg), ec);
+        return true;
+    }
+    std::ofstream f(fs_path(cfg), std::ios::trunc);
+    if (!f) return false;
+    std::string dname = display_name.empty() ? email : display_name;
+    f << "email=" << email << "\n"
+      << "name=" << dname << "\n"
+      << "id=" << sanitize_id(email, "user") << "\n";
+    return true;
 }
 
 GeoLocationInfo HardwareBridge::get_current_location() {
@@ -452,17 +640,14 @@ void HardwareBridge::open_windows_settings(const std::string& uri) {
 }
 
 std::string HardwareBridge::get_app_data_dir(const std::string& package_name) {
-    wchar_t path[MAX_PATH]{};
-    std::string base = "./shvungup_data";
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, path))) {
-        base = wide_to_utf8(path) + "\\ShvungUp";
-    }
-    std::string safe_pkg = package_name.empty() ? "default.app" : package_name;
-    for (char& c : safe_pkg) {
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"') c = '_';
-    }
-    std::string dir = base + "\\apps\\" + safe_pkg;
-    std::filesystem::create_directories(fs_path(dir));
+    std::string root = root_data_dir_internal();
+    std::string safe_pkg = sanitize_id(package_name, "default.app");
+    std::string pid = active_profile_id();
+    std::string dir = (pid == "personal")
+                          ? (root + "\\apps\\" + safe_pkg)
+                          : (root + "\\profiles\\" + pid + "\\apps\\" + safe_pkg);
+    std::error_code ec;
+    std::filesystem::create_directories(fs_path(dir), ec);
     return dir;
 }
 

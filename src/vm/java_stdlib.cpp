@@ -1,5 +1,6 @@
 #include "opengesher/vm.h"
 #include "opengesher/framework.h"
+#include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <random>
@@ -7,6 +8,20 @@
 #include <thread>
 
 namespace og {
+
+static std::vector<Value> extract_collection_elems(DalvikVM& v, const Value& col) {
+    if (col.kind != ValKind::Object || !col.obj) return {};
+    if (!col.obj->array_elems.empty()) return col.obj->array_elems;
+    const auto& cd = col.obj->class_desc;
+    if (cd != "Ljava/util/ArrayList;" && cd != "Ljava/util/HashSet;" &&
+        cd != "Ljava/util/LinkedList;" && cd != "Ljava/util/Vector;" &&
+        cd != "Ljava/util/LinkedHashSet;") {
+        auto arr = v.invoke_method(cd, "toArray", "()[Ljava/lang/Object;", {col}, true);
+        if (v.has_exception()) (void)v.take_exception();
+        if (arr.kind == ValKind::Object && arr.obj) return arr.obj->array_elems;
+    }
+    return {};
+}
 
 void register_java_stdlib(DalvikVM& vm) {
     // ========================================================================
@@ -75,9 +90,12 @@ void register_java_stdlib(DalvikVM& vm) {
     vm.register_native("Ljava/lang/Object;", "toString", "()Ljava/lang/String;",
         [](DalvikVM& v, const std::vector<Value>& a) {
             if (a.empty() || !a[0].obj) return Value::from_obj(v.new_string("null"));
+            if (a[0].obj->class_desc == "Ljava/lang/String;") return a[0];
             if (!a[0].obj->str_val.empty()) return Value::from_obj(v.new_string(a[0].obj->str_val));
             return Value::from_obj(v.new_string(DalvikVM::desc_to_java_name(a[0].obj->class_desc)));
         });
+    vm.register_native("Ljava/lang/String;", "toString", "()Ljava/lang/String;",
+        [](DalvikVM&, const std::vector<Value>& a) { return a.empty() ? Value::null_val() : a[0]; });
     vm.register_native("Ljava/lang/Object;", "equals", "(Ljava/lang/Object;)Z",
         [](DalvikVM&, const std::vector<Value>& a) {
             if (a.size() < 2) return Value::from_bool(false);
@@ -90,9 +108,8 @@ void register_java_stdlib(DalvikVM& vm) {
         });
     vm.register_native("Ljava/lang/Object;", "getClass", "()Ljava/lang/Class;",
         [](DalvikVM& v, const std::vector<Value>& a) {
-            auto c = v.new_object("Ljava/lang/Class;");
-            if (!a.empty() && a[0].obj) c->str_val = a[0].obj->class_desc;
-            return Value::from_obj(c);
+            std::string desc = (!a.empty() && a[0].obj) ? a[0].obj->class_desc : "Ljava/lang/Object;";
+            return Value::from_obj(v.get_class_object(desc));
         });
     vm.register_native("Ljava/lang/Object;", "clone", "()Ljava/lang/Object;",
         [](DalvikVM& v, const std::vector<Value>& a) {
@@ -201,9 +218,47 @@ void register_java_stdlib(DalvikVM& vm) {
             if (a.size() < 2 || !a[0].obj || !a[1].obj) return Value::from_bool(false);
             return Value::from_bool(v.is_instance_of(a[1].obj->class_desc, a[0].obj->str_val));
         });
+    auto get_super_fn = [](DalvikVM& v, const std::vector<Value>& a) {
+        if (!a.empty() && a[0].obj && !a[0].obj->str_val.empty()) {
+            const std::string& desc = a[0].obj->str_val;
+            if (desc == "Ljava/lang/Object;") return Value::null_val();
+            std::string sup = v.super_of(desc);
+            if (!sup.empty()) return Value::from_obj(v.get_class_object(sup));
+        }
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/lang/Class;", "getSuperclass", "()Ljava/lang/Class;", get_super_fn);
+    vm.register_native("Ljava/lang/Class;", "getGenericSuperclass", "()Ljava/lang/reflect/Type;", get_super_fn);
+    vm.register_native("Ljava/lang/Class;", "getInterfaces", "()[Ljava/lang/Class;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_array("[Ljava/lang/Class;", 0));
+        });
+    vm.register_native("Ljava/lang/Class;", "getGenericInterfaces", "()[Ljava/lang/reflect/Type;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_array("[Ljava/lang/reflect/Type;", 0));
+        });
+    vm.register_native("Ljava/lang/Class;", "isInterface", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
+    vm.register_native("Ljava/lang/Class;", "cast", "(Ljava/lang/Object;)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return a.size() >= 2 ? a[1] : Value::null_val();
+        });
+    vm.register_native("Ljava/lang/reflect/Array;", "newInstance", "(Ljava/lang/Class;I)Ljava/lang/Object;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            std::string comp = (!a.empty() && a[0].obj && !a[0].obj->str_val.empty()) ? a[0].obj->str_val : "Ljava/lang/Object;";
+            int len = a.size() >= 2 ? std::max(0, a[1].as_int()) : 0;
+            return Value::from_obj(v.new_array("[" + comp, static_cast<size_t>(len)));
+        });
     vm.register_native("Ljava/lang/Class;", "isArray", "()Z",
         [](DalvikVM&, const std::vector<Value>& a) {
             return Value::from_bool(!a.empty() && a[0].obj && !a[0].obj->str_val.empty() && a[0].obj->str_val[0] == '[');
+        });
+    vm.register_native("Ljava/lang/Class;", "getComponentType", "()Ljava/lang/Class;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->str_val.size() > 1 && a[0].obj->str_val[0] == '[') {
+                return Value::from_obj(v.get_class_object(a[0].obj->str_val.substr(1)));
+            }
+            return Value::null_val();
         });
     vm.register_native("Ljava/lang/Class;", "isPrimitive", "()Z",
         [](DalvikVM&, const std::vector<Value>& a) {
@@ -213,6 +268,54 @@ void register_java_stdlib(DalvikVM& vm) {
         [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
     vm.register_native("Ljava/lang/Class;", "isLocalClass", "()Z",
         [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
+    vm.register_native("Ljava/lang/Class;", "isMemberClass", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
+    vm.register_native("Ljava/lang/Class;", "getModifiers", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(0x0001); }); // PUBLIC
+    vm.register_native("Ljava/lang/reflect/Modifier;", "isPublic", "(I)Z",
+        [](DalvikVM&, const std::vector<Value>& a) { return Value::from_bool(a.empty() || (a[0].as_int() & 0x0001) != 0); });
+    vm.register_native("Ljava/lang/reflect/Modifier;", "isStatic", "(I)Z",
+        [](DalvikVM&, const std::vector<Value>& a) { return Value::from_bool(!a.empty() && (a[0].as_int() & 0x0008) != 0); });
+    vm.register_native("Ljava/lang/Class;", "getClassLoader", "()Ljava/lang/ClassLoader;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Ljava/lang/ClassLoader;")); });
+    vm.register_native("Ljava/lang/ClassLoader;", "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() < 2) return Value::null_val();
+            std::string name = v.get_string(a[1].obj);
+            std::string desc = DalvikVM::java_name_to_desc(name);
+            if (!v.has_class(desc)) {
+                v.throw_exception("Ljava/lang/ClassNotFoundException;", name);
+                return Value::null_val();
+            }
+            return Value::from_obj(v.get_class_object(desc));
+        });
+    auto get_ctor_fn = [](DalvikVM& v, const std::vector<Value>& a) {
+        auto ctor = v.new_object("Ljava/lang/reflect/Constructor;");
+        if (!a.empty() && a[0].obj) ctor->str_val = a[0].obj->str_val;
+        if (a.size() >= 2 && a[1].obj) ctor->array_elems = a[1].obj->array_elems;
+        return Value::from_obj(ctor);
+    };
+    vm.register_native("Ljava/lang/Class;", "getConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;", get_ctor_fn);
+    vm.register_native("Ljava/lang/Class;", "getDeclaredConstructor", "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;", get_ctor_fn);
+    vm.register_native("Ljava/lang/reflect/Constructor;", "setAccessible", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljava/lang/reflect/Constructor;", "newInstance", "([Ljava/lang/Object;)Ljava/lang/Object;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj || a[0].obj->str_val.empty()) return Value::null_val();
+            std::string desc = a[0].obj->str_val;
+            auto inst = v.new_object(desc);
+            std::string proto = "(";
+            std::vector<Value> cargs = { Value::from_obj(inst) };
+            for (const auto& pt : a[0].obj->array_elems) {
+                if (pt.obj) proto += pt.obj->str_val;
+            }
+            proto += ")V";
+            if (a.size() >= 2 && a[1].obj) {
+                for (const auto& av : a[1].obj->array_elems) cargs.push_back(av);
+            }
+            v.invoke_method(desc, "<init>", proto, cargs, false);
+            return Value::from_obj(inst);
+        });
     vm.register_native("Ljava/lang/Class;", "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;",
         [](DalvikVM& v, const std::vector<Value>& a) {
             auto f = v.new_object("Ljava/lang/reflect/Field;");
@@ -230,6 +333,52 @@ void register_java_stdlib(DalvikVM& vm) {
             std::string cls = v.get_string(a[0].obj->get_field("cls").obj);
             return v.get_static_field(cls, fname);
         });
+    auto get_method_fn = [](DalvikVM& v, const std::vector<Value>& a) {
+        auto m = v.new_object("Ljava/lang/reflect/Method;");
+        if (!a.empty() && a[0].obj) m->set_field("cls", Value::from_obj(v.new_string(a[0].obj->str_val)));
+        if (a.size() >= 2 && a[1].obj) m->str_val = v.get_string(a[1].obj);
+        std::string ap = "(";
+        if (a.size() >= 3 && a[2].obj) {
+            for (const auto& pt : a[2].obj->array_elems) {
+                if (pt.obj && !pt.obj->str_val.empty()) ap += pt.obj->str_val;
+            }
+        }
+        ap += ")";
+        m->set_field("arg_prefix", Value::from_obj(v.new_string(ap)));
+        return Value::from_obj(m);
+    };
+    vm.register_native("Ljava/lang/Class;", "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", get_method_fn);
+    vm.register_native("Ljava/lang/Class;", "getDeclaredMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", get_method_fn);
+    vm.register_native("Ljava/lang/reflect/AccessibleObject;", "setAccessible", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljava/lang/reflect/AccessibleObject;", "isAccessible", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm.register_native("Ljava/lang/reflect/Method;", "setAccessible", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljava/lang/reflect/Method;", "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            std::string cls = v.get_string(a[0].obj->get_field("cls").obj);
+            std::string mname = a[0].obj->str_val;
+            std::string ap = v.get_string(a[0].obj->get_field("arg_prefix").obj);
+            if (cls.empty() || mname.empty()) return Value::null_val();
+            std::vector<Value> cargs;
+            if (a.size() >= 2 && !a[1].is_null()) cargs.push_back(a[1]);
+            if (a.size() >= 3 && a[2].obj) {
+                for (const auto& av : a[2].obj->array_elems) cargs.push_back(av);
+            }
+            static const char* kRets[] = {
+                "Landroid/os/Handler;", "Ljava/lang/Object;", "Ljava/lang/String;",
+                "Landroid/view/View;", "V", "Z", "I", "J"
+            };
+            for (const char* rt : kRets) {
+                std::string proto = ap + rt;
+                if (v.resolve_method(cls, mname, proto, true)) {
+                    return v.invoke_method(cls, mname, proto, cargs, !a[1].is_null());
+                }
+            }
+            return Value::null_val();
+        });
     vm.register_native("Ljava/lang/Class;", "forName", "",
         [](DalvikVM& v, const std::vector<Value>& a) {
             if (a.empty()) {
@@ -242,9 +391,7 @@ void register_java_stdlib(DalvikVM& vm) {
                 v.throw_exception("Ljava/lang/ClassNotFoundException;", name);
                 return Value::null_val();
             }
-            auto c = v.new_object("Ljava/lang/Class;");
-            c->str_val = desc;
-            return Value::from_obj(c);
+            return Value::from_obj(v.get_class_object(desc));
         });
     vm.register_native("Ljava/lang/Class;", "newInstance", "()Ljava/lang/Object;",
         [](DalvikVM& v, const std::vector<Value>& a) {
@@ -342,6 +489,26 @@ void register_java_stdlib(DalvikVM& vm) {
             if (e > s.size()) e = s.size();
             return Value::from_obj(v.new_string(e >= b ? s.substr(b, e - b) : ""));
         });
+    auto charseq_subseq = [](DalvikVM& v, const std::vector<Value>& a) {
+        std::string s = !a.empty() ? v.get_string(a[0].obj) : "";
+        size_t b = a.size() >= 2 ? static_cast<size_t>(std::max(0, a[1].as_int())) : 0;
+        size_t e = a.size() >= 3 ? static_cast<size_t>(std::max(0, a[2].as_int())) : s.size();
+        b = std::min(b, s.size());
+        e = std::clamp(e, b, s.size());
+        return Value::from_obj(v.new_string(s.substr(b, e - b)));
+    };
+    vm.register_native("Ljava/lang/String;", "subSequence", "(II)Ljava/lang/CharSequence;", charseq_subseq);
+    vm.register_native("Ljava/lang/CharSequence;", "subSequence", "(II)Ljava/lang/CharSequence;", charseq_subseq);
+    vm.register_native("Ljava/lang/CharSequence;", "length", "()I",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return Value::from_int(!a.empty() ? static_cast<int32_t>(v.get_string(a[0].obj).size()) : 0);
+        });
+    vm.register_native("Ljava/lang/CharSequence;", "charAt", "(I)C",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            std::string s = !a.empty() ? v.get_string(a[0].obj) : "";
+            int idx = a.size() >= 2 ? a[1].as_int() : 0;
+            return Value::from_int((idx >= 0 && static_cast<size_t>(idx) < s.size()) ? static_cast<uint8_t>(s[idx]) : 0);
+        });
     vm.register_native("Ljava/lang/String;", "trim", "()Ljava/lang/String;",
         [](DalvikVM& v, const std::vector<Value>& a) {
             std::string s = v.get_string(a[0].obj);
@@ -418,6 +585,38 @@ void register_java_stdlib(DalvikVM& vm) {
                 out.push_back(fmt[i]);
             }
             return Value::from_obj(v.new_string(out));
+        });
+    auto append_utf8_cp = [](std::string& out, uint32_t cp) {
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    };
+    vm.register_native("Ljava/lang/String;", "valueOf", "(C)Ljava/lang/String;",
+        [append_utf8_cp](DalvikVM& v, const std::vector<Value>& a) {
+            std::string s;
+            if (!a.empty()) append_utf8_cp(s, static_cast<uint32_t>(a[0].as_int() & 0xFFFF));
+            return Value::from_obj(v.new_string(s));
+        });
+    vm.register_native("Ljava/lang/String;", "valueOf", "(Z)Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return Value::from_obj(v.new_string((!a.empty() && a[0].as_int() != 0) ? "true" : "false"));
+        });
+    vm.register_native("Ljava/lang/String;", "valueOf", "([C)Ljava/lang/String;",
+        [append_utf8_cp](DalvikVM& v, const std::vector<Value>& a) {
+            std::string s;
+            if (!a.empty() && a[0].obj) {
+                for (const auto& ch : a[0].obj->array_elems) {
+                    append_utf8_cp(s, static_cast<uint32_t>(ch.as_int() & 0xFFFF));
+                }
+            }
+            return Value::from_obj(v.new_string(s));
         });
     vm.register_native("Ljava/lang/String;", "valueOf", "",
         [](DalvikVM& v, const std::vector<Value>& a) {
@@ -566,6 +765,34 @@ void register_java_stdlib(DalvikVM& vm) {
         [](DalvikVM& v, const std::vector<Value>& a) {
             return Value::from_obj(v.new_string(std::to_string(a[0].as_int())));
         });
+    vm.register_native("Ljava/lang/Integer;", "highestOneBit", "(I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t i = a.empty() ? 0 : static_cast<uint32_t>(a[0].as_int());
+            if (i == 0) return Value::from_int(0);
+            uint32_t bit = 1u << 31;
+            while ((i & bit) == 0) bit >>= 1;
+            return Value::from_int(static_cast<int32_t>(bit));
+        });
+    vm.register_native("Ljava/lang/Integer;", "lowestOneBit", "(I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            int32_t i = a.empty() ? 0 : a[0].as_int();
+            return Value::from_int(i & -i);
+        });
+    vm.register_native("Ljava/lang/Integer;", "bitCount", "(I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t i = a.empty() ? 0 : static_cast<uint32_t>(a[0].as_int());
+            int cnt = 0;
+            while (i) { cnt += static_cast<int>(i & 1u); i >>= 1; }
+            return Value::from_int(cnt);
+        });
+    vm.register_native("Ljava/lang/Integer;", "numberOfLeadingZeros", "(I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t i = a.empty() ? 0 : static_cast<uint32_t>(a[0].as_int());
+            if (i == 0) return Value::from_int(32);
+            int n = 0;
+            while ((i & 0x80000000u) == 0) { ++n; i <<= 1; }
+            return Value::from_int(n);
+        });
     vm.register_native("Ljava/lang/Long;", "valueOf", "(J)Ljava/lang/Long;",
         [](DalvikVM& v, const std::vector<Value>& a) {
             auto o = v.new_object("Ljava/lang/Long;");
@@ -605,6 +832,175 @@ void register_java_stdlib(DalvikVM& vm) {
             catch (...) { return Value::from_double(0.0); }
         });
 
+    // ========================================================================
+    // java.math.* (BigDecimal, BigInteger, MathContext, RoundingMode)
+    // ========================================================================
+    auto format_decimal = [](double d) -> std::string {
+        if (std::isnan(d) || std::isinf(d)) return "0";
+        if (std::abs(d) < 1e15 && std::floor(d) == d) {
+            long long iv = static_cast<long long>(d);
+            return std::to_string(iv);
+        }
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.12f", d);
+        std::string s(buf);
+        if (s.find('.') != std::string::npos) {
+            while (!s.empty() && s.back() == '0') s.pop_back();
+            if (!s.empty() && s.back() == '.') s.pop_back();
+        }
+        return s.empty() ? "0" : s;
+    };
+    auto make_bd = [format_decimal](DalvikVM& v, double d) -> Value {
+        auto o = v.new_object("Ljava/math/BigDecimal;");
+        o->set_field("val", Value::from_double(d));
+        o->str_val = format_decimal(d);
+        return Value::from_obj(o);
+    };
+    auto bd_val = [](const Value& x) -> double {
+        return (x.kind == ValKind::Object && x.obj) ? x.obj->get_field("val").as_double() : 0.0;
+    };
+    vm.ensure_class("Ljava/math/RoundingMode;", "Ljava/lang/Enum;");
+    for (const char* rm : {"UP", "DOWN", "CEILING", "FLOOR", "HALF_UP", "HALF_DOWN", "HALF_EVEN", "UNNECESSARY"}) {
+        auto rmo = vm.new_object("Ljava/math/RoundingMode;");
+        rmo->str_val = rm;
+        vm.set_static_field("Ljava/math/RoundingMode;", rm, Value::from_obj(rmo));
+    }
+    vm.ensure_class("Ljava/math/MathContext;", "Ljava/lang/Object;");
+    for (const char* mc : {"DECIMAL32", "DECIMAL64", "DECIMAL128", "UNLIMITED"}) {
+        auto mco = vm.new_object("Ljava/math/MathContext;");
+        mco->str_val = mc;
+        vm.set_static_field("Ljava/math/MathContext;", mc, Value::from_obj(mco));
+    }
+    vm.register_native("Ljava/math/MathContext;", "<init>", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("precision", a[1]);
+            return Value::null_val();
+        });
+    vm.set_static_field("Ljava/math/BigInteger;", "ZERO", Value::from_obj([&](){ auto o = vm.new_object("Ljava/math/BigInteger;"); o->set_field("val", Value::from_long(0)); o->str_val = "0"; return o; }()));
+    vm.set_static_field("Ljava/math/BigInteger;", "ONE",  Value::from_obj([&](){ auto o = vm.new_object("Ljava/math/BigInteger;"); o->set_field("val", Value::from_long(1)); o->str_val = "1"; return o; }()));
+    vm.set_static_field("Ljava/math/BigInteger;", "TEN",  Value::from_obj([&](){ auto o = vm.new_object("Ljava/math/BigInteger;"); o->set_field("val", Value::from_long(10)); o->str_val = "10"; return o; }()));
+    vm.register_native("Ljava/math/BigInteger;", "<init>", "(Ljava/lang/String;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                std::string s = v.get_string(a[1].obj);
+                int64_t val = 0;
+                try { val = std::stoll(s); } catch (...) {}
+                a[0].obj->set_field("val", Value::from_long(val));
+                a[0].obj->str_val = std::to_string(val);
+            }
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/math/BigInteger;", "valueOf", "(J)Ljava/math/BigInteger;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto o = v.new_object("Ljava/math/BigInteger;");
+            int64_t val = a.empty() ? 0 : a[0].as_long();
+            o->set_field("val", Value::from_long(val));
+            o->str_val = std::to_string(val);
+            return Value::from_obj(o);
+        });
+    vm.register_native("Ljava/math/BigInteger;", "multiply", "(Ljava/math/BigInteger;)Ljava/math/BigInteger;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            int64_t x = (!a.empty() && a[0].obj) ? a[0].obj->get_field("val").as_long() : 0;
+            int64_t y = (a.size() >= 2 && a[1].obj) ? a[1].obj->get_field("val").as_long() : 0;
+            auto o = v.new_object("Ljava/math/BigInteger;");
+            o->set_field("val", Value::from_long(x * y));
+            o->str_val = std::to_string(x * y);
+            return Value::from_obj(o);
+        });
+    vm.register_native("Ljava/math/BigInteger;", "toString", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return Value::from_obj(v.new_string((!a.empty() && a[0].obj && !a[0].obj->str_val.empty()) ? a[0].obj->str_val : "0"));
+        });
+
+    vm.set_static_field("Ljava/math/BigDecimal;", "ZERO", make_bd(vm, 0.0));
+    vm.set_static_field("Ljava/math/BigDecimal;", "ONE",  make_bd(vm, 1.0));
+    vm.set_static_field("Ljava/math/BigDecimal;", "TEN",  make_bd(vm, 10.0));
+    vm.register_native("Ljava/math/BigDecimal;", "<init>", "",
+        [format_decimal](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                double d = 0.0;
+                if (a[1].kind == ValKind::Object && a[1].obj) {
+                    if (a[1].obj->class_desc == "Ljava/math/BigInteger;") {
+                        d = static_cast<double>(a[1].obj->get_field("val").as_long());
+                    } else {
+                        try { d = std::stod(v.get_string(a[1].obj)); } catch (...) {}
+                    }
+                } else {
+                    d = a[1].as_double();
+                }
+                a[0].obj->set_field("val", Value::from_double(d));
+                a[0].obj->str_val = format_decimal(d);
+            }
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/math/BigDecimal;", "valueOf", "(D)Ljava/math/BigDecimal;",
+        [make_bd](DalvikVM& v, const std::vector<Value>& a) { return make_bd(v, a.empty() ? 0.0 : a[0].as_double()); });
+    vm.register_native("Ljava/math/BigDecimal;", "valueOf", "(J)Ljava/math/BigDecimal;",
+        [make_bd](DalvikVM& v, const std::vector<Value>& a) { return make_bd(v, a.empty() ? 0.0 : static_cast<double>(a[0].as_long())); });
+    vm.register_native("Ljava/math/BigDecimal;", "add", "(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+            return make_bd(v, (a.size() >= 2) ? (bd_val(a[0]) + bd_val(a[1])) : 0.0);
+        });
+    vm.register_native("Ljava/math/BigDecimal;", "subtract", "(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+            return make_bd(v, (a.size() >= 2) ? (bd_val(a[0]) - bd_val(a[1])) : 0.0);
+        });
+    vm.register_native("Ljava/math/BigDecimal;", "multiply", "(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+            return make_bd(v, (a.size() >= 2) ? (bd_val(a[0]) * bd_val(a[1])) : 0.0);
+        });
+    auto bd_div = [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+        double y = (a.size() >= 2) ? bd_val(a[1]) : 1.0;
+        if (y == 0.0) {
+            v.throw_exception("Ljava/lang/ArithmeticException;", "Division by zero");
+            return Value::null_val();
+        }
+        return make_bd(v, bd_val(a[0]) / y);
+    };
+    vm.register_native("Ljava/math/BigDecimal;", "divide", "", bd_div);
+    vm.register_native("Ljava/math/BigDecimal;", "remainder", "(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+            double y = (a.size() >= 2) ? bd_val(a[1]) : 1.0;
+            return make_bd(v, y != 0.0 ? std::fmod(bd_val(a[0]), y) : 0.0);
+        });
+    vm.register_native("Ljava/math/BigDecimal;", "pow", "",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+            int p = (a.size() >= 2) ? a[1].as_int() : 1;
+            return make_bd(v, !a.empty() ? std::pow(bd_val(a[0]), p) : 0.0);
+        });
+    vm.register_native("Ljava/math/BigDecimal;", "sqrt", "",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+            double x = !a.empty() ? bd_val(a[0]) : 0.0;
+            return make_bd(v, x >= 0.0 ? std::sqrt(x) : 0.0);
+        });
+    vm.register_native("Ljava/math/BigDecimal;", "negate", "()Ljava/math/BigDecimal;",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) { return make_bd(v, !a.empty() ? -bd_val(a[0]) : 0.0); });
+    vm.register_native("Ljava/math/BigDecimal;", "plus", "()Ljava/math/BigDecimal;",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) { return make_bd(v, !a.empty() ? bd_val(a[0]) : 0.0); });
+    vm.register_native("Ljava/math/BigDecimal;", "setScale", "",
+        [make_bd, bd_val](DalvikVM& v, const std::vector<Value>& a) { return make_bd(v, !a.empty() ? bd_val(a[0]) : 0.0); });
+    vm.register_native("Ljava/math/BigDecimal;", "compareTo", "(Ljava/math/BigDecimal;)I",
+        [bd_val](DalvikVM&, const std::vector<Value>& a) {
+            double x = !a.empty() ? bd_val(a[0]) : 0.0;
+            double y = a.size() >= 2 ? bd_val(a[1]) : 0.0;
+            return Value::from_int(x < y ? -1 : (x > y ? 1 : 0));
+        });
+    vm.register_native("Ljava/math/BigDecimal;", "doubleValue", "()D",
+        [bd_val](DalvikVM&, const std::vector<Value>& a) { return Value::from_double(!a.empty() ? bd_val(a[0]) : 0.0); });
+    vm.register_native("Ljava/math/BigDecimal;", "floatValue", "()F",
+        [bd_val](DalvikVM&, const std::vector<Value>& a) { return Value::from_float(!a.empty() ? static_cast<float>(bd_val(a[0])) : 0.0f); });
+    vm.register_native("Ljava/math/BigDecimal;", "intValue", "()I",
+        [bd_val](DalvikVM&, const std::vector<Value>& a) { return Value::from_int(!a.empty() ? static_cast<int32_t>(bd_val(a[0])) : 0); });
+    vm.register_native("Ljava/math/BigDecimal;", "longValue", "()J",
+        [bd_val](DalvikVM&, const std::vector<Value>& a) { return Value::from_long(!a.empty() ? static_cast<int64_t>(bd_val(a[0])) : 0); });
+    vm.register_native("Ljava/math/BigDecimal;", "toString", "()Ljava/lang/String;",
+        [format_decimal, bd_val](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && !a[0].obj->str_val.empty()) {
+                return Value::from_obj(v.new_string(a[0].obj->str_val));
+            }
+            return Value::from_obj(v.new_string(!a.empty() ? format_decimal(bd_val(a[0])) : "0"));
+        });
+
     vm.register_native("Ljava/lang/Math;", "max", "(II)I",
         [](DalvikVM&, const std::vector<Value>& a) { return Value::from_int(std::max(a[0].as_int(), a[1].as_int())); });
     vm.register_native("Ljava/lang/Math;", "min", "(II)I",
@@ -624,9 +1020,16 @@ void register_java_stdlib(DalvikVM& vm) {
     // Collections: ArrayList, HashMap, WeakHashMap, CopyOnWrite*, Collections, Arrays, Objects
     // ========================================================================
     vm.register_native("Ljava/util/ArrayList;", "<init>", "",
-        [](DalvikVM&, const std::vector<Value>& a) {
+        [](DalvikVM& v, const std::vector<Value>& a) {
             if (a.size() >= 2 && a[0].obj && a[1].kind == ValKind::Object && a[1].obj) {
-                a[0].obj->array_elems = a[1].obj->array_elems;
+                a[0].obj->array_elems = extract_collection_elems(v, a[1]);
+            }
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/HashSet;", "<init>", "",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].kind == ValKind::Object && a[1].obj) {
+                a[0].obj->array_elems = extract_collection_elems(v, a[1]);
             }
             return Value::null_val();
         });
@@ -646,6 +1049,19 @@ void register_java_stdlib(DalvikVM& vm) {
                 return a[0].obj->array_elems[i];
             return Value::null_val();
         });
+    auto list_set_fn = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 3 && a[0].obj) {
+            int i = a[1].as_int();
+            if (i >= 0 && static_cast<size_t>(i) < a[0].obj->array_elems.size()) {
+                Value old = a[0].obj->array_elems[static_cast<size_t>(i)];
+                a[0].obj->array_elems[static_cast<size_t>(i)] = a[2];
+                return old;
+            }
+        }
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/util/ArrayList;", "set", "(ILjava/lang/Object;)Ljava/lang/Object;", list_set_fn);
+    vm.register_native("Ljava/util/List;", "set", "(ILjava/lang/Object;)Ljava/lang/Object;", list_set_fn);
     vm.register_native("Ljava/util/ArrayList;", "size", "()I",
         [](DalvikVM&, const std::vector<Value>& a) {
             return Value::from_int((!a.empty() && a[0].obj) ? static_cast<int32_t>(a[0].obj->array_elems.size()) : 0);
@@ -660,7 +1076,7 @@ void register_java_stdlib(DalvikVM& vm) {
             return Value::null_val();
         });
     vm.register_native("Ljava/util/ArrayList;", "remove", "",
-        [](DalvikVM&, const std::vector<Value>& a) {
+        [](DalvikVM& v, const std::vector<Value>& a) {
             if (a.size() >= 2 && a[0].obj && a[1].kind == ValKind::Int) {
                 int i = a[1].as_int();
                 if (i >= 0 && static_cast<size_t>(i) < a[0].obj->array_elems.size()) {
@@ -668,8 +1084,62 @@ void register_java_stdlib(DalvikVM& vm) {
                     a[0].obj->array_elems.erase(a[0].obj->array_elems.begin() + i);
                     return old;
                 }
+            } else if (a.size() >= 2 && a[0].obj && a[1].kind == ValKind::Object) {
+                auto& elems = a[0].obj->array_elems;
+                for (size_t i = 0; i < elems.size(); ++i) {
+                    const auto& e = elems[i];
+                    bool match = (e.obj == a[1].obj);
+                    if (!match && e.obj && a[1].obj && e.obj->class_desc == "Ljava/lang/String;" &&
+                        a[1].obj->class_desc == "Ljava/lang/String;" && e.obj->str_val == a[1].obj->str_val) {
+                        match = true;
+                    } else if (!match && e.obj && a[1].obj) {
+                        auto eq = v.invoke_method(e.obj->class_desc, "equals", "(Ljava/lang/Object;)Z", {e, a[1]}, true);
+                        if (eq.as_int() != 0) match = true;
+                    }
+                    if (match) {
+                        elems.erase(elems.begin() + static_cast<ptrdiff_t>(i));
+                        return Value::from_bool(true);
+                    }
+                }
             }
             return Value::from_bool(false);
+        });
+    auto list_index_of = [](DalvikVM& v, const std::vector<Value>& a) -> Value {
+        if (a.size() >= 2 && a[0].obj) {
+            const auto& elems = a[0].obj->array_elems;
+            for (size_t i = 0; i < elems.size(); ++i) {
+                const auto& e = elems[i];
+                if (e.obj == a[1].obj) return Value::from_int(static_cast<int32_t>(i));
+                if (e.obj && a[1].obj && e.obj->class_desc == "Ljava/lang/String;" &&
+                    a[1].obj->class_desc == "Ljava/lang/String;" && e.obj->str_val == a[1].obj->str_val)
+                    return Value::from_int(static_cast<int32_t>(i));
+                if (e.obj && a[1].obj) {
+                    auto eq = v.invoke_method(e.obj->class_desc, "equals", "(Ljava/lang/Object;)Z", {e, a[1]}, true);
+                    if (eq.as_int() != 0) return Value::from_int(static_cast<int32_t>(i));
+                }
+            }
+        }
+        return Value::from_int(-1);
+    };
+    vm.register_native("Ljava/util/ArrayList;", "indexOf", "(Ljava/lang/Object;)I", list_index_of);
+    vm.register_native("Ljava/util/List;", "indexOf", "(Ljava/lang/Object;)I", list_index_of);
+    vm.register_native("Ljava/util/ArrayList;", "lastIndexOf", "(Ljava/lang/Object;)I",
+        [](DalvikVM& v, const std::vector<Value>& a) -> Value {
+            if (a.size() >= 2 && a[0].obj) {
+                const auto& elems = a[0].obj->array_elems;
+                for (ptrdiff_t i = static_cast<ptrdiff_t>(elems.size()) - 1; i >= 0; --i) {
+                    const auto& e = elems[static_cast<size_t>(i)];
+                    if (e.obj == a[1].obj) return Value::from_int(static_cast<int32_t>(i));
+                    if (e.obj && a[1].obj && e.obj->class_desc == "Ljava/lang/String;" &&
+                        a[1].obj->class_desc == "Ljava/lang/String;" && e.obj->str_val == a[1].obj->str_val)
+                        return Value::from_int(static_cast<int32_t>(i));
+                    if (e.obj && a[1].obj) {
+                        auto eq = v.invoke_method(e.obj->class_desc, "equals", "(Ljava/lang/Object;)Z", {e, a[1]}, true);
+                        if (eq.as_int() != 0) return Value::from_int(static_cast<int32_t>(i));
+                    }
+                }
+            }
+            return Value::from_int(-1);
         });
 
     // Type-preserving HashMap (keeps exact Character/Integer/Enum/String/Object keys!)
@@ -830,6 +1300,38 @@ void register_java_stdlib(DalvikVM& vm) {
         [](DalvikVM&, const std::vector<Value>& a) {
             return (!a.empty() && a[0].obj) ? a[0].obj->get_field("value") : Value::from_int(0);
         });
+    vm.register_native("Ljava/lang/Character;", "isDigit", "(C)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t c = a.empty() ? 0 : static_cast<uint32_t>(a[0].as_int());
+            return Value::from_bool(c >= '0' && c <= '9');
+        });
+    vm.register_native("Ljava/lang/Character;", "isLetter", "(C)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t c = a.empty() ? 0 : static_cast<uint32_t>(a[0].as_int());
+            return Value::from_bool((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+        });
+    vm.register_native("Ljava/lang/Character;", "isLetterOrDigit", "(C)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t c = a.empty() ? 0 : static_cast<uint32_t>(a[0].as_int());
+            return Value::from_bool((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+        });
+    vm.register_native("Ljava/lang/Character;", "isWhitespace", "(C)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            uint32_t c = a.empty() ? 0 : static_cast<uint32_t>(a[0].as_int());
+            return Value::from_bool(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f');
+        });
+    vm.register_native("Ljava/lang/Character;", "digit", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() < 2) return Value::from_int(-1);
+            uint32_t c = static_cast<uint32_t>(a[0].as_int());
+            int radix = a[1].as_int();
+            if (radix < 2 || radix > 36) return Value::from_int(-1);
+            int d = -1;
+            if (c >= '0' && c <= '9') d = static_cast<int>(c - '0');
+            else if (c >= 'a' && c <= 'z') d = static_cast<int>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'Z') d = static_cast<int>(c - 'A' + 10);
+            return Value::from_int((d >= 0 && d < radix) ? d : -1);
+        });
 
     vm.register_native("Ljava/util/EnumSet;", "allOf", "(Ljava/lang/Class;)Ljava/util/EnumSet;",
         [](DalvikVM& v, const std::vector<Value>& a) {
@@ -962,28 +1464,82 @@ void register_java_stdlib(DalvikVM& vm) {
     // ========================================================================
     // java.util.concurrent.*
     // ========================================================================
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicBoolean;", "<init>", "()V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj) a[0].obj->set_field("value", Value::from_bool(false));
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicBoolean;", "<init>", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("value", Value::from_bool(a[1].as_int() != 0));
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicBoolean;", "get", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? Value::from_bool(a[0].obj->get_field("value").as_int() != 0) : Value::from_bool(false);
+        });
+    auto ab_set = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("value", Value::from_bool(a[1].as_int() != 0));
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicBoolean;", "set", "(Z)V", ab_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicBoolean;", "lazySet", "(Z)V", ab_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicBoolean;", "getAndSet", "(Z)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                bool old = a[0].obj->get_field("value").as_int() != 0;
+                a[0].obj->set_field("value", Value::from_bool(a[1].as_int() != 0));
+                return Value::from_bool(old);
+            }
+            return Value::from_bool(false);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicBoolean;", "compareAndSet", "(ZZ)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj) {
+                bool cur = a[0].obj->get_field("value").as_int() != 0;
+                if (cur == (a[1].as_int() != 0)) {
+                    a[0].obj->set_field("value", Value::from_bool(a[2].as_int() != 0));
+                    return Value::from_bool(true);
+                }
+            }
+            return Value::from_bool(false);
+        });
     vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "newUpdater", "",
         [](DalvikVM& v, const std::vector<Value>& a) {
             auto u = v.new_object("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;");
             if (a.size() >= 3) u->str_val = v.get_string(a[2].obj);
             return Value::from_obj(u);
         });
-    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "compareAndSet", "",
-        [](DalvikVM&, const std::vector<Value>& a) {
-            if (a.size() >= 4 && a[0].obj && a[1].obj) {
+    auto arfu_cas = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 4 && a[0].obj && a[1].obj) {
+            Value cur = a[1].obj->get_field(a[0].obj->str_val);
+            if (cur.obj == a[2].obj) {
                 a[1].obj->set_field(a[0].obj->str_val, a[3]);
                 return Value::from_bool(true);
             }
-            return Value::from_bool(false);
-        });
+        }
+        return Value::from_bool(false);
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "compareAndSet", "", arfu_cas);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "weakCompareAndSet", "", arfu_cas);
     vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "get", "(Ljava/lang/Object;)Ljava/lang/Object;",
         [](DalvikVM&, const std::vector<Value>& a) {
             if (a.size() >= 2 && a[0].obj && a[1].obj) return a[1].obj->get_field(a[0].obj->str_val);
             return Value::null_val();
         });
-    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "set", "(Ljava/lang/Object;Ljava/lang/Object;)V",
+    auto arfu_set = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 3 && a[0].obj && a[1].obj) a[1].obj->set_field(a[0].obj->str_val, a[2]);
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "set", "(Ljava/lang/Object;Ljava/lang/Object;)V", arfu_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "lazySet", "(Ljava/lang/Object;Ljava/lang/Object;)V", arfu_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;", "getAndSet", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
         [](DalvikVM&, const std::vector<Value>& a) {
-            if (a.size() >= 3 && a[0].obj && a[1].obj) a[1].obj->set_field(a[0].obj->str_val, a[2]);
+            if (a.size() >= 3 && a[0].obj && a[1].obj) {
+                Value old = a[1].obj->get_field(a[0].obj->str_val);
+                a[1].obj->set_field(a[0].obj->str_val, a[2]);
+                return old;
+            }
             return Value::null_val();
         });
     vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "<init>", "",
@@ -1000,9 +1556,24 @@ void register_java_stdlib(DalvikVM& vm) {
             if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("value", a[1]);
             return Value::null_val();
         });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "getAndSet", "(Ljava/lang/Object;)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                Value old = a[0].obj->get_field("value");
+                a[0].obj->set_field("value", a[1]);
+                return old;
+            }
+            return Value::null_val();
+        });
     vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "compareAndSet", "(Ljava/lang/Object;Ljava/lang/Object;)Z",
         [](DalvikVM&, const std::vector<Value>& a) {
-            if (a.size() >= 3 && a[0].obj) { a[0].obj->set_field("value", a[2]); return Value::from_bool(true); }
+            if (a.size() >= 3 && a[0].obj) {
+                Value cur = a[0].obj->get_field("value");
+                if (cur.obj == a[1].obj) {
+                    a[0].obj->set_field("value", a[2]);
+                    return Value::from_bool(true);
+                }
+            }
             return Value::from_bool(false);
         });
     vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "newUpdater", "",
@@ -1011,11 +1582,180 @@ void register_java_stdlib(DalvikVM& vm) {
             if (a.size() >= 2) u->str_val = v.get_string(a[1].obj);
             return Value::from_obj(u);
         });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "get", "(Ljava/lang/Object;)J",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj)
+                return Value::from_long(a[1].obj->get_field(a[0].obj->str_val).as_long());
+            return Value::from_long(0);
+        });
+    auto alfu_set = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 3 && a[0].obj && a[1].obj)
+            a[1].obj->set_field(a[0].obj->str_val, Value::from_long(a[2].as_long()));
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "set", "(Ljava/lang/Object;J)V", alfu_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "lazySet", "(Ljava/lang/Object;J)V", alfu_set);
+    auto alfu_cas = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 4 && a[0].obj && a[1].obj) {
+            int64_t cur = a[1].obj->get_field(a[0].obj->str_val).as_long();
+            if (cur == a[2].as_long()) {
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_long(a[3].as_long()));
+                return Value::from_bool(true);
+            }
+        }
+        return Value::from_bool(false);
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "compareAndSet", "(Ljava/lang/Object;JJ)Z", alfu_cas);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "weakCompareAndSet", "(Ljava/lang/Object;JJ)Z", alfu_cas);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "getAndSet", "(Ljava/lang/Object;J)J",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj && a[1].obj) {
+                int64_t cur = a[1].obj->get_field(a[0].obj->str_val).as_long();
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_long(a[2].as_long()));
+                return Value::from_long(cur);
+            }
+            return Value::from_long(0);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "incrementAndGet", "(Ljava/lang/Object;)J",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                int64_t nv = a[1].obj->get_field(a[0].obj->str_val).as_long() + 1;
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_long(nv));
+                return Value::from_long(nv);
+            }
+            return Value::from_long(0);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "decrementAndGet", "(Ljava/lang/Object;)J",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                int64_t nv = a[1].obj->get_field(a[0].obj->str_val).as_long() - 1;
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_long(nv));
+                return Value::from_long(nv);
+            }
+            return Value::from_long(0);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "addAndGet", "(Ljava/lang/Object;J)J",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj && a[1].obj) {
+                int64_t nv = a[1].obj->get_field(a[0].obj->str_val).as_long() + a[2].as_long();
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_long(nv));
+                return Value::from_long(nv);
+            }
+            return Value::from_long(0);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;", "getAndAdd", "(Ljava/lang/Object;J)J",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj && a[1].obj) {
+                int64_t cur = a[1].obj->get_field(a[0].obj->str_val).as_long();
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_long(cur + a[2].as_long()));
+                return Value::from_long(cur);
+            }
+            return Value::from_long(0);
+        });
+
     vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "newUpdater", "",
         [](DalvikVM& v, const std::vector<Value>& a) {
             auto u = v.new_object("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;");
             if (a.size() >= 2) u->str_val = v.get_string(a[1].obj);
             return Value::from_obj(u);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "get", "(Ljava/lang/Object;)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj)
+                return Value::from_int(a[1].obj->get_field(a[0].obj->str_val).as_int());
+            return Value::from_int(0);
+        });
+    auto aifu_set = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 3 && a[0].obj && a[1].obj)
+            a[1].obj->set_field(a[0].obj->str_val, Value::from_int(a[2].as_int()));
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "set", "(Ljava/lang/Object;I)V", aifu_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "lazySet", "(Ljava/lang/Object;I)V", aifu_set);
+    auto aifu_cas = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 4 && a[0].obj && a[1].obj) {
+            int32_t cur = a[1].obj->get_field(a[0].obj->str_val).as_int();
+            if (cur == a[2].as_int()) {
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_int(a[3].as_int()));
+                return Value::from_bool(true);
+            }
+        }
+        return Value::from_bool(false);
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "compareAndSet", "(Ljava/lang/Object;II)Z", aifu_cas);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "weakCompareAndSet", "(Ljava/lang/Object;II)Z", aifu_cas);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "getAndSet", "(Ljava/lang/Object;I)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj && a[1].obj) {
+                int32_t cur = a[1].obj->get_field(a[0].obj->str_val).as_int();
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_int(a[2].as_int()));
+                return Value::from_int(cur);
+            }
+            return Value::from_int(0);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "incrementAndGet", "(Ljava/lang/Object;)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                int32_t nv = a[1].obj->get_field(a[0].obj->str_val).as_int() + 1;
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_int(nv));
+                return Value::from_int(nv);
+            }
+            return Value::from_int(0);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;", "decrementAndGet", "(Ljava/lang/Object;)I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                int32_t nv = a[1].obj->get_field(a[0].obj->str_val).as_int() - 1;
+                a[1].obj->set_field(a[0].obj->str_val, Value::from_int(nv));
+                return Value::from_int(nv);
+            }
+            return Value::from_int(0);
+        });
+
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceArray;", "<init>", "(I)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->array_elems.assign(static_cast<size_t>(std::max(0, a[1].as_int())), Value::null_val());
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceArray;", "<init>", "([Ljava/lang/Object;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) a[0].obj->array_elems = a[1].obj->array_elems;
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceArray;", "length", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return Value::from_int((!a.empty() && a[0].obj) ? static_cast<int32_t>(a[0].obj->array_elems.size()) : 0);
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceArray;", "get", "(I)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                int i = a[1].as_int();
+                if (i >= 0 && static_cast<size_t>(i) < a[0].obj->array_elems.size()) return a[0].obj->array_elems[static_cast<size_t>(i)];
+            }
+            return Value::null_val();
+        });
+    auto ara_set = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 3 && a[0].obj) {
+            int i = a[1].as_int();
+            if (i >= 0) {
+                if (static_cast<size_t>(i) >= a[0].obj->array_elems.size()) a[0].obj->array_elems.resize(static_cast<size_t>(i) + 1);
+                a[0].obj->array_elems[static_cast<size_t>(i)] = a[2];
+            }
+        }
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceArray;", "set", "(ILjava/lang/Object;)V", ara_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceArray;", "lazySet", "(ILjava/lang/Object;)V", ara_set);
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReferenceArray;", "compareAndSet", "(ILjava/lang/Object;Ljava/lang/Object;)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 4 && a[0].obj) {
+                int i = a[1].as_int();
+                if (i >= 0 && static_cast<size_t>(i) < a[0].obj->array_elems.size() && a[0].obj->array_elems[static_cast<size_t>(i)].obj == a[2].obj) {
+                    a[0].obj->array_elems[static_cast<size_t>(i)] = a[3];
+                    return Value::from_bool(true);
+                }
+            }
+            return Value::from_bool(false);
         });
     vm.register_native("Ljava/lang/Runtime;", "getRuntime", "()Ljava/lang/Runtime;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Ljava/lang/Runtime;")); });
@@ -1048,27 +1788,87 @@ void register_java_stdlib(DalvikVM& vm) {
 
     vm.register_native("Ljava/lang/Thread;", "currentThread", "()Ljava/lang/Thread;",
         [main_thread](DalvikVM&, const std::vector<Value>&) { return Value::from_obj(main_thread); });
+    vm.register_native("Ljava/lang/Thread;", "getId", "()J",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_long(1); });
     vm.register_native("Ljava/lang/Thread;", "<init>", "",
         [](DalvikVM&, const std::vector<Value>& a) {
             if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("target", a[1]);
             return Value::null_val();
         });
+    static thread_local int g_park_spins = 0;
+    static thread_local int g_thread_start_depth = 0;
+    vm.register_native("Ljava/lang/Thread;", "setDaemon", "(Z)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("__daemon__", Value::from_int(a[1].as_int() != 0 ? 1 : 0));
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/lang/Thread;", "isDaemon", "()Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return Value::from_bool(!a.empty() && a[0].obj && a[0].obj->get_field("__daemon__").as_int() != 0);
+        });
+    vm.register_native("Ljava/lang/Thread;", "interrupted", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) {
+            return Value::from_bool(g_park_spins >= 2);
+        });
+    vm.register_native("Ljava/lang/Thread;", "isInterrupted", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) {
+            return Value::from_bool(g_park_spins >= 2);
+        });
+    vm.register_native("Ljava/lang/Thread;", "interrupt", "()V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
     vm.register_native("Ljava/lang/Thread;", "start", "()V",
         [](DalvikVM& v, const std::vector<Value>& a) {
             if (!a.empty() && a[0].obj) {
+                int prev_spins = g_park_spins;
+                g_park_spins = 0;
+                ++g_thread_start_depth;
                 auto target = a[0].obj->get_field("target");
                 if (!target.is_null() && target.obj) {
                     v.invoke_method(target.obj->class_desc, "run", "()V", {target}, true);
                 } else {
                     v.invoke_method(a[0].obj->class_desc, "run", "()V", {a[0]}, true);
                 }
+                if (v.has_exception()) (void)v.take_exception();
+                --g_thread_start_depth;
+                g_park_spins = prev_spins;
             }
             return Value::null_val();
         });
     vm.register_native("Ljava/lang/Thread;", "sleep", "(J)V",
         [](DalvikVM&, const std::vector<Value>& a) {
             if (!a.empty() && a[0].as_long() > 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(std::min<int64_t>(a[0].as_long(), 2000)));
+                std::this_thread::sleep_for(std::chrono::milliseconds(std::min<int64_t>(a[0].as_long(), 50)));
+            }
+            return Value::null_val();
+        });
+    auto lock_park = [](DalvikVM& v, const std::vector<Value>&) {
+        if (++g_park_spins >= 4 && g_thread_start_depth > 0) {
+            v.throw_exception("Ljava/lang/InterruptedException;", "worker idle");
+        }
+        return Value::null_val();
+    };
+    vm.register_native("Ljava/util/concurrent/locks/LockSupport;", "park", "()V", lock_park);
+    vm.register_native("Ljava/util/concurrent/locks/LockSupport;", "park", "(Ljava/lang/Object;)V", lock_park);
+    vm.register_native("Ljava/util/concurrent/locks/LockSupport;", "parkNanos", "(J)V", lock_park);
+    vm.register_native("Ljava/util/concurrent/locks/LockSupport;", "parkNanos", "(Ljava/lang/Object;J)V", lock_park);
+    vm.register_native("Ljava/util/concurrent/locks/LockSupport;", "unpark", "(Ljava/lang/Thread;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            static thread_local int g_unpark_depth = 0;
+            if (!a.empty() && a[0].obj && g_thread_start_depth == 0 && g_unpark_depth < 8) {
+                int prev_spins = g_park_spins;
+                g_park_spins = 0;
+                ++g_thread_start_depth;
+                ++g_unpark_depth;
+                auto target = a[0].obj->get_field("target");
+                if (!target.is_null() && target.obj) {
+                    v.invoke_method(target.obj->class_desc, "run", "()V", {target}, true);
+                } else {
+                    v.invoke_method(a[0].obj->class_desc, "run", "()V", {a[0]}, true);
+                }
+                if (v.has_exception()) (void)v.take_exception();
+                --g_unpark_depth;
+                --g_thread_start_depth;
+                g_park_spins = prev_spins;
             }
             return Value::null_val();
         });
@@ -1147,6 +1947,68 @@ void register_java_stdlib(DalvikVM& vm) {
             }
             return Value::from_obj(is);
         });
+
+    // StandardCharsets & Charset
+    auto utf8_cs = vm.new_object("Ljava/nio/charset/Charset;");
+    utf8_cs->str_val = "UTF-8";
+    vm.set_static_field("Ljava/nio/charset/StandardCharsets;", "UTF_8", Value::from_obj(utf8_cs));
+    vm.register_native("Ljava/nio/charset/Charset;", "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto cs = v.new_object("Ljava/nio/charset/Charset;");
+            cs->str_val = a.empty() ? "UTF-8" : v.get_string(a[0].obj);
+            return Value::from_obj(cs);
+        });
+    vm.register_native("Ljava/nio/charset/Charset;", "defaultCharset", "()Ljava/nio/charset/Charset;",
+        [utf8_cs](DalvikVM&, const std::vector<Value>&) { return Value::from_obj(utf8_cs); });
+
+    // InputStream & ByteArrayInputStream
+    auto is_avail = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.empty() || !a[0].obj) return Value::from_int(0);
+        size_t pos = static_cast<size_t>(std::max(0, a[0].obj->get_field("pos").as_int()));
+        size_t sz = a[0].obj->str_val.size();
+        return Value::from_int(pos < sz ? static_cast<int32_t>(sz - pos) : 0);
+    };
+    auto is_read = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.empty() || !a[0].obj) return Value::from_int(-1);
+        const std::string& data = a[0].obj->str_val;
+        size_t pos = static_cast<size_t>(std::max(0, a[0].obj->get_field("pos").as_int()));
+        if (a.size() == 1) {
+            if (pos >= data.size()) return Value::from_int(-1);
+            uint8_t b = static_cast<uint8_t>(data[pos]);
+            a[0].obj->set_field("pos", Value::from_int(static_cast<int32_t>(pos + 1)));
+            return Value::from_int(b);
+        }
+        if (a.size() >= 2 && a[1].obj) {
+            if (pos >= data.size()) return Value::from_int(-1);
+            size_t off = (a.size() >= 3) ? static_cast<size_t>(std::max(0, a[2].as_int())) : 0;
+            size_t len = (a.size() >= 4) ? static_cast<size_t>(std::max(0, a[3].as_int())) : a[1].obj->array_elems.size();
+            size_t avail = data.size() - pos;
+            size_t n = std::min({avail, len, off < a[1].obj->array_elems.size() ? a[1].obj->array_elems.size() - off : 0});
+            for (size_t i = 0; i < n; ++i) {
+                a[1].obj->array_elems[off + i] = Value::from_int(static_cast<int8_t>(data[pos + i]));
+            }
+            a[0].obj->set_field("pos", Value::from_int(static_cast<int32_t>(pos + n)));
+            return Value::from_int(static_cast<int32_t>(n));
+        }
+        return Value::from_int(-1);
+    };
+    vm.register_native("Ljava/io/InputStream;", "available", "()I", is_avail);
+    vm.register_native("Ljava/io/InputStream;", "read", "", is_read);
+    vm.register_native("Ljava/io/InputStream;", "close", "()V", [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljava/io/ByteArrayInputStream;", "<init>", "([B)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                std::string s;
+                s.reserve(a[1].obj->array_elems.size());
+                for (const auto& e : a[1].obj->array_elems) s.push_back(static_cast<char>(e.as_int()));
+                a[0].obj->str_val = std::move(s);
+                a[0].obj->set_field("pos", Value::from_int(0));
+            }
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/io/ByteArrayInputStream;", "available", "()I", is_avail);
+    vm.register_native("Ljava/io/ByteArrayInputStream;", "read", "", is_read);
+    vm.register_native("Ljava/io/ByteArrayInputStream;", "close", "()V", [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
 
     // ========================================================================
     // java.io.*
@@ -1227,10 +2089,11 @@ void register_java_stdlib(DalvikVM& vm) {
     vm.register_native("Ljava/util/Set;", "iterator", "()Ljava/util/Iterator;", make_iter);
     vm.register_native("Ljava/util/HashSet;", "iterator", "()Ljava/util/Iterator;", make_iter);
 
-    auto add_all_fn = [](DalvikVM&, const std::vector<Value>& a) {
+    auto add_all_fn = [](DalvikVM& v, const std::vector<Value>& a) {
         if (a.size() >= 2 && a[0].obj && a[1].obj) {
-            for (const auto& e : a[1].obj->array_elems) a[0].obj->array_elems.push_back(e);
-            return Value::from_bool(!a[1].obj->array_elems.empty());
+            auto src_elems = extract_collection_elems(v, a[1]);
+            for (const auto& e : src_elems) a[0].obj->array_elems.push_back(e);
+            return Value::from_bool(!src_elems.empty());
         }
         return Value::from_bool(false);
     };
@@ -1239,9 +2102,140 @@ void register_java_stdlib(DalvikVM& vm) {
     vm.register_native("Ljava/util/Collection;", "addAll", "", add_all_fn);
     vm.register_native("Ljava/util/Collection;", "removeAll", "(Ljava/util/Collection;)Z",
         [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
+    auto coll_size = [](DalvikVM&, const std::vector<Value>& a) {
+        return Value::from_int((!a.empty() && a[0].obj) ? static_cast<int32_t>(a[0].obj->array_elems.size()) : 0);
+    };
+    auto coll_empty = [](DalvikVM&, const std::vector<Value>& a) {
+        return Value::from_bool(a.empty() || !a[0].obj || a[0].obj->array_elems.empty());
+    };
+    auto coll_contains = [](DalvikVM& v, const std::vector<Value>& a) {
+        if (a.size() < 2 || !a[0].obj) return Value::from_bool(false);
+        for (const auto& e : a[0].obj->array_elems) {
+            if (e.kind == a[1].kind) {
+                if (e.kind != ValKind::Object && e.raw == a[1].raw) return Value::from_bool(true);
+                if (e.obj == a[1].obj) return Value::from_bool(true);
+                if (e.obj && a[1].obj && e.obj->class_desc == "Ljava/lang/String;" &&
+                    a[1].obj->class_desc == "Ljava/lang/String;" && e.obj->str_val == a[1].obj->str_val)
+                    return Value::from_bool(true);
+                if (e.obj && a[1].obj) {
+                    auto eq = v.invoke_method(e.obj->class_desc, "equals", "(Ljava/lang/Object;)Z", {e, a[1]}, true);
+                    if (eq.as_int() != 0) return Value::from_bool(true);
+                }
+            }
+        }
+        return Value::from_bool(false);
+    };
+    vm.register_native("Ljava/util/Collection;", "size", "()I", coll_size);
+    vm.register_native("Ljava/util/List;", "size", "()I", coll_size);
+    vm.register_native("Ljava/util/Set;", "size", "()I", coll_size);
+    vm.register_native("Ljava/util/HashSet;", "size", "()I", coll_size);
+    vm.register_native("Ljava/util/Collection;", "isEmpty", "()Z", coll_empty);
+    vm.register_native("Ljava/util/List;", "isEmpty", "()Z", coll_empty);
+    vm.register_native("Ljava/util/Set;", "isEmpty", "()Z", coll_empty);
+    vm.register_native("Ljava/util/HashSet;", "isEmpty", "()Z", coll_empty);
+    vm.register_native("Ljava/util/ArrayList;", "contains", "(Ljava/lang/Object;)Z", coll_contains);
+    vm.register_native("Ljava/util/List;", "contains", "(Ljava/lang/Object;)Z", coll_contains);
+    vm.register_native("Ljava/util/Set;", "contains", "(Ljava/lang/Object;)Z", coll_contains);
+    vm.register_native("Ljava/util/HashSet;", "contains", "(Ljava/lang/Object;)Z", coll_contains);
+    vm.register_native("Ljava/util/Collection;", "contains", "(Ljava/lang/Object;)Z", coll_contains);
+    vm.register_native("Ljava/util/HashSet;", "add", "(Ljava/lang/Object;)Z",
+        [coll_contains](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && coll_contains(v, a).as_int() == 0) {
+                a[0].obj->array_elems.push_back(a[1]);
+                return Value::from_bool(true);
+            }
+            return Value::from_bool(false);
+        });
+    vm.register_native("Ljava/util/Arrays;", "copyOf", "",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) {
+                return Value::from_obj(v.new_array("[Ljava/lang/Object;", 0));
+            }
+            int new_len = a.size() >= 2 ? std::max(0, a[1].as_int()) : 0;
+            auto out = v.new_array(a[0].obj->class_desc, static_cast<size_t>(new_len));
+            size_t copy_len = std::min<size_t>(static_cast<size_t>(new_len), a[0].obj->array_elems.size());
+            for (size_t i = 0; i < copy_len; ++i) {
+                out->array_elems[i] = a[0].obj->array_elems[i];
+            }
+            return Value::from_obj(out);
+        });
+    vm.register_native("Ljava/util/Arrays;", "copyOfRange", "([Ljava/lang/Object;II)[Ljava/lang/Object;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() < 3 || !a[0].obj) return Value::from_obj(v.new_array("[Ljava/lang/Object;", 0));
+            int from = std::max(0, a[1].as_int());
+            int to = std::max(from, a[2].as_int());
+            auto out = v.new_array(a[0].obj->class_desc, static_cast<size_t>(to - from));
+            for (int i = from; i < to && static_cast<size_t>(i) < a[0].obj->array_elems.size(); ++i)
+                out->array_elems[i - from] = a[0].obj->array_elems[i];
+            return Value::from_obj(out);
+        });
+    vm.register_native("Ljava/util/UUID;", "randomUUID", "()Ljava/util/UUID;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            static uint64_t seq = 1000;
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "550e8400-e29b-41d4-a716-%012llx", static_cast<unsigned long long>(++seq));
+            auto u = v.new_object("Ljava/util/UUID;");
+            u->str_val = buf;
+            return Value::from_obj(u);
+        });
+    vm.register_native("Ljava/util/UUID;", "toString", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return Value::from_obj(v.new_string((!a.empty() && a[0].obj) ? a[0].obj->str_val : "00000000-0000-0000-0000-000000000000"));
+        });
+    auto to_array_fn = [](DalvikVM& v, const std::vector<Value>& a) {
+        if (a.empty() || !a[0].obj) return Value::from_obj(v.new_array("[Ljava/lang/Object;", 0));
+        std::string arr_desc = (a.size() >= 2 && a[1].obj) ? a[1].obj->class_desc : "[Ljava/lang/Object;";
+        auto out = v.new_array(arr_desc, a[0].obj->array_elems.size());
+        out->array_elems = a[0].obj->array_elems;
+        return Value::from_obj(out);
+    };
+    vm.register_native("Ljava/util/ArrayList;", "toArray", "", to_array_fn);
+    vm.register_native("Ljava/util/List;", "toArray", "", to_array_fn);
+    vm.register_native("Ljava/util/Set;", "toArray", "", to_array_fn);
+    vm.register_native("Ljava/util/HashSet;", "toArray", "", to_array_fn);
+    vm.register_native("Ljava/util/Collection;", "toArray", "", to_array_fn);
+    vm.register_native("Ljava/lang/Integer;", "toHexString", "(I)Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%x", a.empty() ? 0u : static_cast<uint32_t>(a[0].as_int()));
+            return Value::from_obj(v.new_string(buf));
+        });
+    vm.register_native("Ljava/lang/Thread;", "getStackTrace", "()[Ljava/lang/StackTraceElement;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_array("[Ljava/lang/StackTraceElement;", 0));
+        });
     vm.register_native("Ljava/util/Collections;", "reverse", "(Ljava/util/List;)V",
         [](DalvikVM&, const std::vector<Value>& a) {
             if (!a.empty() && a[0].obj) std::reverse(a[0].obj->array_elems.begin(), a[0].obj->array_elems.end());
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/Collections;", "sort", "(Ljava/util/List;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj) {
+                auto& elems = a[0].obj->array_elems;
+                std::stable_sort(elems.begin(), elems.end(), [&](const Value& x, const Value& y) {
+                    if (!x.obj || !y.obj) return !x.obj && y.obj;
+                    if (x.obj->class_desc == "Ljava/lang/String;" && y.obj->class_desc == "Ljava/lang/String;") {
+                        return x.obj->str_val < y.obj->str_val;
+                    }
+                    auto cmp = v.invoke_method(x.obj->class_desc, "compareTo", "(Ljava/lang/Object;)I", {x, y}, true);
+                    if (v.has_exception()) { (void)v.take_exception(); return false; }
+                    return cmp.as_int() < 0;
+                });
+            }
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/Collections;", "sort", "(Ljava/util/List;Ljava/util/Comparator;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                auto& elems = a[0].obj->array_elems;
+                std::stable_sort(elems.begin(), elems.end(), [&](const Value& x, const Value& y) {
+                    auto cmp = v.invoke_method(a[1].obj->class_desc, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I",
+                                               {a[1], x, y}, true);
+                    if (v.has_exception()) { (void)v.take_exception(); return false; }
+                    return cmp.as_int() < 0;
+                });
+            }
             return Value::null_val();
         });
     vm.register_native("Ljava/util/Collections;", "emptyList", "()Ljava/util/List;",
@@ -1271,41 +2265,6 @@ void register_java_stdlib(DalvikVM& vm) {
             int64_t def = (a.size() >= 2 && a[1].kind == ValKind::Long) ? a[1].as_long() : 0;
             o->set_field("value", Value::from_long(def));
             return Value::from_obj(o);
-        });
-
-    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "<init>", "",
-        [](DalvikVM&, const std::vector<Value>& a) {
-            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("val", a[1]);
-            return Value::null_val();
-        });
-    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "get", "()Ljava/lang/Object;",
-        [](DalvikVM&, const std::vector<Value>& a) {
-            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("val") : Value::null_val();
-        });
-    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "set", "(Ljava/lang/Object;)V",
-        [](DalvikVM&, const std::vector<Value>& a) {
-            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("val", a[1]);
-            return Value::null_val();
-        });
-    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "getAndSet", "(Ljava/lang/Object;)Ljava/lang/Object;",
-        [](DalvikVM&, const std::vector<Value>& a) {
-            if (a.size() >= 2 && a[0].obj) {
-                Value old = a[0].obj->get_field("val");
-                a[0].obj->set_field("val", a[1]);
-                return old;
-            }
-            return Value::null_val();
-        });
-    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "compareAndSet", "(Ljava/lang/Object;Ljava/lang/Object;)Z",
-        [](DalvikVM&, const std::vector<Value>& a) {
-            if (a.size() >= 3 && a[0].obj) {
-                Value cur = a[0].obj->get_field("val");
-                if (cur.obj == a[1].obj) {
-                    a[0].obj->set_field("val", a[2]);
-                    return Value::from_bool(true);
-                }
-            }
-            return Value::from_bool(false);
         });
 }
 

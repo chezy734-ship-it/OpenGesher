@@ -7,6 +7,8 @@
 #include "opengesher/platform.h"
 
 #include <iostream>
+#include <algorithm>
+#include <cstdlib>
 #include <cassert>
 #include <windows.h>
 #include <shellapi.h>
@@ -291,6 +293,49 @@ int run_self_tests() {
         check(ok && ret.as_int() == 21, "Phase 3: ARM64 SDIV instruction execution (84 / 4 = 21)");
     }
 
+    // --- Phase 4: Multi-Profile Account Separation & Display Zoom ---
+    {
+        std::string orig_prof = HardwareBridge::active_profile_id();
+        int orig_zoom = HardwareBridge::settings().app_zoom_percent;
+
+        HardwareBridge::set_active_profile("personal", false);
+        std::string personal_dir = HardwareBridge::get_app_data_dir("com.example.test");
+        auto personal_acc = HardwareBridge::get_google_account();
+
+        HardwareBridge::create_profile("selftest_work", "SelfTest Work");
+        HardwareBridge::set_active_profile("selftest_work", false);
+        std::string work_dir = HardwareBridge::get_app_data_dir("com.example.test");
+        HardwareBridge::set_google_account("selftest.work@example.com", "SelfTest Work");
+        auto work_acc = HardwareBridge::get_google_account();
+
+        HardwareBridge::set_active_profile("personal", false);
+        auto personal_acc_after = HardwareBridge::get_google_account();
+        check(personal_dir != work_dir &&
+              work_dir.find("selftest_work") != std::string::npos &&
+              work_acc.email == "selftest.work@example.com" &&
+              personal_acc_after.email == personal_acc.email,
+              "Phase 4: Multi-profile data & Google account isolation");
+
+        HardwareBridge::delete_profile("selftest_work");
+        HardwareBridge::set_active_profile(orig_prof, false);
+
+        HardwareBridge::settings().app_zoom_percent = 135;
+        HardwareBridge::save_settings();
+        HardwareBridge::load_settings();
+        D2DRenderer r;
+        r.set_zoom_scale(0.10f);
+        float z_min = r.zoom_scale();
+        r.set_zoom_scale(5.00f);
+        float z_max = r.zoom_scale();
+        check(HardwareBridge::settings().app_zoom_percent == 135 &&
+              z_min >= 0.49f && z_min <= 0.51f &&
+              z_max >= 2.49f && z_max <= 2.51f,
+              "Phase 4: Display zoom persistence & clamping (50%..250%)");
+
+        HardwareBridge::settings().app_zoom_percent = orig_zoom;
+        HardwareBridge::save_settings();
+    }
+
     std::cout << "=== ALL " << passed << " SELF-TESTS PASSED ===\n";
     return 0;
 }
@@ -320,6 +365,7 @@ int main(int, char**) {
 
     std::string apk_to_run;
     std::string screenshot_path;
+    std::vector<std::pair<float, float>> sim_clicks;
     bool headless_run = false;
     bool inspect_only = false;
 
@@ -329,6 +375,36 @@ int main(int, char**) {
             return run_self_tests();
         } else if (arg == "--screenshot" && i + 1 < args.size()) {
             screenshot_path = args[++i];
+        } else if (arg == "--zoom" && i + 1 < args.size()) {
+            int pct = std::clamp(std::atoi(args[++i].c_str()), 50, 250);
+            HardwareBridge::load_settings();
+            HardwareBridge::settings().app_zoom_percent = pct;
+            HardwareBridge::save_settings();
+        } else if (arg == "--profile" && i + 1 < args.size()) {
+            std::string pid = args[++i];
+            HardwareBridge::create_profile(pid, pid);
+            HardwareBridge::set_active_profile(pid, false);
+        } else if (arg == "--list-profiles") {
+            auto profs = HardwareBridge::list_profiles();
+            std::string cur = HardwareBridge::active_profile_id();
+            std::cout << "=== ShvungUp Account Profiles ===\n";
+            for (const auto& p : profs) {
+                std::cout << (p.id == cur ? "* " : "  ") << p.id << " | " << p.display_name << "\n";
+            }
+            return 0;
+        } else if (arg == "--create-profile" && i + 1 < args.size()) {
+            std::string pid = args[++i];
+            HardwareBridge::create_profile(pid, pid);
+            HardwareBridge::set_active_profile(pid, true);
+            std::cout << "Created and switched active profile to: " << pid << "\n";
+            return 0;
+        } else if (arg == "--click" && i + 1 < args.size()) {
+            std::string xy = args[++i];
+            auto comma = xy.find(',');
+            if (comma != std::string::npos) {
+                sim_clicks.push_back({std::strtof(xy.substr(0, comma).c_str(), nullptr),
+                                      std::strtof(xy.substr(comma + 1).c_str(), nullptr)});
+            }
         } else if (arg == "--install") {
             return ShellIntegration::install_application(false) ? 0 : 1;
         } else if (arg == "--install-silent") {
@@ -393,6 +469,12 @@ int main(int, char**) {
                       << "  shvungup.exe <app.apk>           Run APK in a single Windows process\n"
                       << "  shvungup.exe --info <app.apk>    Inspect APK manifest, DEX, and native libs\n"
                       << "  shvungup.exe --headless <app.apk> Run APK lifecycle headless (for CI/testing)\n"
+                      << "  shvungup.exe --zoom <50..250>     Set & save app zoom percent\n"
+                      << "  shvungup.exe --profile <id>       Run inside an isolated account profile\n"
+                      << "  shvungup.exe --list-profiles      List isolated account profiles\n"
+                      << "  shvungup.exe --create-profile <id> Create & activate an account profile\n"
+                      << "  shvungup.exe --screenshot <out.png> Render initial or clicked screen to PNG\n"
+                      << "  shvungup.exe --click <x,y>        Simulate tap before --screenshot/--headless\n"
                       << "  shvungup.exe --install            Install to Windows Apps & Start Menu\n"
                       << "  shvungup.exe --uninstall          Cleanly uninstall ShvungUp from Windows\n"
                       << "  shvungup.exe --log-file <out.log> Stream live verbose Logcat to file\n"
@@ -442,43 +524,68 @@ int main(int, char**) {
                           << " (" << static_cast<int>(n->bounds.left) << "," << static_cast<int>(n->bounds.top)
                           << " -> " << static_cast<int>(n->bounds.right) << "," << static_cast<int>(n->bounds.bottom) << ")"
                           << (n->gone ? " GONE" : (!n->visible ? " INVIS" : ""))
+                          << (n->click_listener ? (" CLICK=" + n->click_listener->class_desc) : (n->native_on_click ? " NATIVE_CLICK" : ""))
                           << " text=\"" << n->text << "\"\n";
                 for (const auto& c : n->children) dump(c, d + 1);
             };
-            dump(root, 0);
+            for (auto [cx, cy] : sim_clicks) {
+                std::cout << ">>> Simulating click at (" << cx << ", " << cy << ") <<<\n";
+                rt.on_pointer_down(cx, cy);
+                rt.on_pointer_up(cx, cy);
+            }
+            if (auto cur_root = rt.root_view()) dump(cur_root, 0);
         }
         return 0;
     }
 
     if (!screenshot_path.empty()) {
+        HardwareBridge::load_settings();
+        float z = std::clamp(HardwareBridge::settings().app_zoom_percent, 50, 250) / 100.0f;
+        float sys_scale = 1.0f;
+        if (HDC sdc = GetDC(nullptr)) {
+            sys_scale = std::max(1.0f, static_cast<float>(GetDeviceCaps(sdc, LOGPIXELSX)) / 96.0f);
+            ReleaseDC(nullptr, sdc);
+        }
         AndroidRuntime rt;
-        rt.on_resize(440, 840);
+        rt.set_effective_scale(sys_scale * z);
+        rt.on_resize(440.0f / z, 840.0f / z);
         if (!apk_to_run.empty()) {
             if (!rt.load_apk(apk_to_run) || !rt.start_launcher_activity()) return 1;
-            rt.on_resize(440, 840);
+            rt.on_resize(440.0f / z, 840.0f / z);
         } else {
-            LauncherDashboard::populate(rt, nullptr, nullptr);
-            rt.on_resize(440, 840);
+            LauncherDashboard::populate(rt, nullptr, nullptr, nullptr);
+            rt.on_resize(440.0f / z, 840.0f / z);
+        }
+        for (auto [cx, cy] : sim_clicks) {
+            rt.on_pointer_down(cx, cy);
+            rt.on_pointer_up(cx, cy);
         }
         D2DRenderer renderer;
+        renderer.set_zoom_scale(z);
         bool ok = renderer.render_to_png(rt, screenshot_path, 440, 840);
         std::cout << (ok ? ("Saved screenshot: " + screenshot_path + "\n") : "Screenshot failed!\n");
         return ok ? 0 : 1;
     }
 
     // GUI Single-Process Mode
+    HardwareBridge::load_settings();
     AndroidRuntime runtime;
     Win32AppWindow window;
 
+    auto profile_suffix = []() -> std::string {
+        if (HardwareBridge::active_profile_id() == "personal") return "";
+        return " [" + HardwareBridge::active_profile_name() + "]";
+    };
+
     auto launch_apk = [&](const std::string& path) {
         if (runtime.load_apk(path) && runtime.start_launcher_activity()) {
-            window.set_title(runtime.app_title() + " - ShvungUp");
+            window.set_title(runtime.app_title() + profile_suffix() + " - ShvungUp");
         } else {
             runtime.show_toast("Failed to load APK: " + path);
         }
     };
 
-    if (!window.create("ShvungUp - Android Runtime for Windows", 440, 840)) {
+    if (!window.create("ShvungUp - Android Runtime for Windows" + profile_suffix(), 440, 840)) {
         OG_LOGE("Main", "Failed to create Win32 window");
         return 1;
     }
@@ -488,7 +595,8 @@ int main(int, char**) {
     if (!apk_to_run.empty()) {
         launch_apk(apk_to_run);
     } else {
-        LauncherDashboard::populate(runtime, window.hwnd(), launch_apk);
+        LauncherDashboard::populate(runtime, window.hwnd(), launch_apk,
+                                    [&window](float z) { window.apply_zoom(z, true); });
     }
 
     return window.run_loop(runtime);

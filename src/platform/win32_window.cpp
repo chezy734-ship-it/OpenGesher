@@ -29,6 +29,7 @@ bool Win32AppWindow::create(const std::string& title, int width, int height) {
     float sys_dpi = sdc ? static_cast<float>(GetDeviceCaps(sdc, LOGPIXELSX)) : 96.0f;
     if (sdc) ReleaseDC(nullptr, sdc);
     dpi_scale_ = std::max(1.0f, sys_dpi / 96.0f);
+    zoom_scale_ = std::clamp(HardwareBridge::settings().app_zoom_percent, 50, 250) / 100.0f;
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -57,6 +58,7 @@ bool Win32AppWindow::create(const std::string& title, int width, int height) {
 
     hwnd_ = h;
     renderer_->initialize(hwnd_);
+    renderer_->set_zoom_scale(zoom_scale_);
     ShowWindow(h, SW_SHOW);
     UpdateWindow(h);
     return true;
@@ -66,6 +68,30 @@ void Win32AppWindow::set_title(const std::string& title) {
     if (hwnd_) {
         SetWindowTextW(static_cast<HWND>(hwnd_), utf8_to_wide(title).c_str());
     }
+}
+
+void Win32AppWindow::apply_zoom(float new_zoom, bool show_toast_msg) {
+    int pct = static_cast<int>(std::clamp(new_zoom, 0.50f, 2.50f) * 100.0f + 0.5f);
+    pct = ((pct + 2) / 5) * 5;
+    pct = std::clamp(pct, 50, 250);
+    zoom_scale_ = static_cast<float>(pct) / 100.0f;
+
+    HardwareBridge::settings().app_zoom_percent = pct;
+    HardwareBridge::save_settings();
+
+    if (renderer_) renderer_->set_zoom_scale(zoom_scale_);
+    if (runtime_ && hwnd_) {
+        float eff = dpi_scale_ * zoom_scale_;
+        runtime_->set_effective_scale(eff);
+        RECT rc{};
+        GetClientRect(static_cast<HWND>(hwnd_), &rc);
+        runtime_->on_resize(static_cast<float>(rc.right - rc.left) / eff,
+                            static_cast<float>(rc.bottom - rc.top) / eff);
+        if (show_toast_msg) {
+            runtime_->show_toast("Zoom: " + std::to_string(pct) + "% (Ctrl+0 reset)", 1800);
+        }
+    }
+    if (hwnd_) InvalidateRect(static_cast<HWND>(hwnd_), nullptr, FALSE);
 }
 
 int Win32AppWindow::run_loop(AndroidRuntime& runtime) {
@@ -82,10 +108,12 @@ int Win32AppWindow::run_loop(AndroidRuntime& runtime) {
         }
     });
 
+    float eff = dpi_scale_ * zoom_scale_;
+    runtime.set_effective_scale(eff);
     RECT rc{};
     GetClientRect(static_cast<HWND>(hwnd_), &rc);
-    runtime.on_resize(static_cast<float>(rc.right - rc.left) / dpi_scale_,
-                      static_cast<float>(rc.bottom - rc.top) / dpi_scale_);
+    runtime.on_resize(static_cast<float>(rc.right - rc.left) / eff,
+                      static_cast<float>(rc.bottom - rc.top) / eff);
 
     // Trim startup memory immediately so idle footprint stays minimal on weak PCs
     trim_process_working_set();
@@ -124,9 +152,10 @@ intptr_t Win32AppWindow::handle_message(uint32_t msg, uintptr_t wp, intptr_t lp)
             }
             uint32_t w = LOWORD(lp);
             uint32_t ht = HIWORD(lp);
+            float eff = dpi_scale_ * zoom_scale_;
             if (renderer_) renderer_->resize(w, ht);
-            if (runtime_) runtime_->on_resize(static_cast<float>(w) / dpi_scale_,
-                                              static_cast<float>(ht) / dpi_scale_);
+            if (runtime_) runtime_->on_resize(static_cast<float>(w) / eff,
+                                              static_cast<float>(ht) / eff);
             return 0;
         }
         case WM_PAINT: {
@@ -138,18 +167,24 @@ intptr_t Win32AppWindow::handle_message(uint32_t msg, uintptr_t wp, intptr_t lp)
         }
         case WM_LBUTTONDOWN: {
             SetFocus(h);
-            if (runtime_) runtime_->on_pointer_down(static_cast<float>(GET_X_LPARAM(lp)) / dpi_scale_,
-                                                    static_cast<float>(GET_Y_LPARAM(lp)) / dpi_scale_);
+            float eff = dpi_scale_ * zoom_scale_;
+            if (runtime_) runtime_->on_pointer_down(static_cast<float>(GET_X_LPARAM(lp)) / eff,
+                                                    static_cast<float>(GET_Y_LPARAM(lp)) / eff);
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (runtime_) runtime_->on_pointer_up(static_cast<float>(GET_X_LPARAM(lp)) / dpi_scale_,
-                                                  static_cast<float>(GET_Y_LPARAM(lp)) / dpi_scale_);
+            float eff = dpi_scale_ * zoom_scale_;
+            if (runtime_) runtime_->on_pointer_up(static_cast<float>(GET_X_LPARAM(lp)) / eff,
+                                                  static_cast<float>(GET_Y_LPARAM(lp)) / eff);
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+            if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+                apply_zoom(zoom_scale_ + (delta > 0.0f ? 0.10f : -0.10f), true);
+                return 0;
+            }
             if (runtime_) {
-                float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
                 runtime_->on_scroll(delta);
             }
             return 0;
@@ -159,6 +194,20 @@ intptr_t Win32AppWindow::handle_message(uint32_t msg, uintptr_t wp, intptr_t lp)
             return 0;
         }
         case WM_KEYDOWN: {
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                if (wp == VK_OEM_PLUS || wp == VK_ADD) {
+                    apply_zoom(zoom_scale_ + 0.10f, true);
+                    return 0;
+                }
+                if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) {
+                    apply_zoom(zoom_scale_ - 0.10f, true);
+                    return 0;
+                }
+                if (wp == '0' || wp == VK_NUMPAD0) {
+                    apply_zoom(1.0f, true);
+                    return 0;
+                }
+            }
             if (wp == VK_F12 && runtime_) {
                 // F12 quick Logcat export from ANY running APK window!
                 std::string path = HardwareBridge::get_app_data_dir("_logs") + "\\logcat_latest.log";

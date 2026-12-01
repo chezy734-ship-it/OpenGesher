@@ -290,6 +290,12 @@ struct HardwareBridgeSettings {
     bool location_enabled = true;
     bool clipboard_enabled = true;
     bool gms_enabled = true; // microG-compatible Google Play Services bridge toggle
+    int app_zoom_percent = 100; // 50%..250% per-app DPI zoom
+};
+
+struct UserProfile {
+    std::string id;
+    std::string display_name;
 };
 
 class HardwareBridge {
@@ -315,9 +321,19 @@ public:
     static void play_notification_beep();
     static void open_windows_settings(const std::string& uri); // e.g. "ms-settings:bluetooth", "ms-settings:network-wifi"
 
-    // Location & Google Account (microG-compatible)
+    // Location & Google Account (microG-compatible, isolated per profile)
     static GeoLocationInfo get_current_location();
     static GoogleAccountInfo get_google_account();
+    static bool set_google_account(const std::string& email, const std::string& display_name);
+
+    // Multi-Profile Account Separation (like Android Work / Personal users)
+    static std::string get_root_data_dir();
+    static std::vector<UserProfile> list_profiles();
+    static std::string active_profile_id();
+    static std::string active_profile_name();
+    static bool set_active_profile(const std::string& profile_id, bool persist = true);
+    static bool create_profile(const std::string& profile_id, const std::string& display_name);
+    static bool delete_profile(const std::string& profile_id);
 
     // Persistent bridge toggle settings
     static HardwareBridgeSettings& settings();
@@ -394,6 +410,7 @@ public:
     void set_invalidate_callback(std::function<void()> cb) { invalidate_cb_ = std::move(cb); }
     void request_redraw();
     void attach_host_hwnd(void* hwnd);
+    void set_effective_scale(float s) { effective_scale_ = s; sync_webview_overlay(); }
 
     std::shared_ptr<SharedPrefsStore> get_shared_prefs(const std::string& name);
     std::shared_ptr<EmbeddedSqlDatabase> open_database(const std::string& name);
@@ -405,7 +422,9 @@ public:
 private:
     void register_android_framework();
     void register_gms_stubs();
+    void init_special_views(const std::shared_ptr<ViewNode>& root);
     void sync_webview_overlay();
+    bool launch_activity_class(const std::string& act_desc);
 
     ApkPackage apk_;
     DalvikVM vm_;
@@ -426,6 +445,7 @@ private:
     float screen_w_ = 420.0f;
     float screen_h_ = 780.0f;
     float density_ = 1.25f;
+    float effective_scale_ = 1.0f;
     void* host_hwnd_ = nullptr;
     std::function<void()> invalidate_cb_;
 };

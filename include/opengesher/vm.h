@@ -142,16 +142,25 @@ public:
     ObjPtr new_object(const std::string& class_desc);
     ObjPtr new_string(const std::string& utf8);
     ObjPtr new_array(const std::string& array_desc, size_t len);
+    ObjPtr get_class_object(const std::string& class_desc);
     std::string get_string(const ObjPtr& obj) const;
     std::string to_string(const Value& v);
 
     // Type checking
     bool is_instance_of(const std::string& sub_desc, const std::string& target_desc);
+    std::string super_of(const std::string& desc) const {
+        auto it = classes_.find(desc);
+        return it != classes_.end() ? it->second->super_desc : "";
+    }
     static std::string java_name_to_desc(const std::string& dot_name);
     static std::string desc_to_java_name(const std::string& desc);
 
     // Invocation
     void ensure_clinit(const std::string& class_desc);
+    std::shared_ptr<VmMethod> resolve_method(const std::string& class_desc,
+                                             const std::string& name,
+                                             const std::string& proto,
+                                             bool walk_super);
     Value invoke_method(const std::string& class_desc,
                         const std::string& method_name,
                         const std::string& proto_desc,
@@ -178,14 +187,11 @@ public:
 
 private:
     void materialize_class(VmClass& cls);
-    std::shared_ptr<VmMethod> resolve_method(const std::string& class_desc,
-                                             const std::string& name,
-                                             const std::string& proto,
-                                             bool walk_super);
     Value execute_dex_method(const VmMethod& method, const std::vector<Value>& args);
 
     std::vector<std::shared_ptr<DexFile>> dex_files_;
     std::unordered_map<std::string, std::shared_ptr<VmClass>> classes_;
+    std::unordered_map<std::string, ObjPtr> class_objects_;
     std::unordered_map<std::string, NativeMethodFn> wildcard_natives_; // class::name -> fn
     ObjPtr pending_exception_;
     ObjPtr caught_exception_;

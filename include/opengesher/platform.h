@@ -13,7 +13,9 @@ public:
     bool initialize(void* hwnd);
     void resize(uint32_t width, uint32_t height);
     void render(const AndroidRuntime& runtime);
-    bool render_to_png(const AndroidRuntime& runtime, const std::string& png_path, uint32_t width = 440, uint32_t height = 800);
+    bool render_to_png(const AndroidRuntime& runtime, const std::string& png_path, uint32_t width = 440, uint32_t height = 840);
+    void set_zoom_scale(float zoom);
+    float zoom_scale() const;
 
 private:
     struct Impl;
@@ -31,6 +33,7 @@ public:
     void set_title(const std::string& title);
 
     void set_on_drop_apk(std::function<void(const std::string&)> cb) { on_drop_apk_ = std::move(cb); }
+    void apply_zoom(float new_zoom, bool show_toast_msg = true);
 
 private:
     static intptr_t __stdcall wnd_proc(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp);
@@ -38,6 +41,7 @@ private:
 
     void* hwnd_ = nullptr;
     float dpi_scale_ = 1.0f;
+    float zoom_scale_ = 1.0f;
     AndroidRuntime* runtime_ = nullptr;
     std::unique_ptr<D2DRenderer> renderer_;
     std::function<void(const std::string&)> on_drop_apk_;
@@ -64,10 +68,11 @@ public:
 
 class LauncherDashboard {
 public:
-    // Builds an interactive Material-style Android ViewNode tree for the OpenGesher Dashboard
+    // Builds an interactive Material-style Android ViewNode tree for the ShvungUp Dashboard
     static void populate(AndroidRuntime& runtime,
                          void* hwnd,
-                         std::function<void(const std::string&)> on_launch_apk);
+                         std::function<void(const std::string&)> on_launch_apk,
+                         std::function<void(float)> on_set_zoom = nullptr);
 };
 
 } // namespace og

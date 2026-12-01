@@ -1,8 +1,8 @@
-# Packages ShvungUp v0.4.1 into clean portable & installable distribution archives in dist/
+# Packages ShvungUp v0.5.0 into clean portable & installable distribution archives in dist/
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DistDir = Join-Path $Root "dist"
-$StageDir = Join-Path $DistDir "ShvungUp-v0.4.1-win64"
+$StageDir = Join-Path $DistDir "ShvungUp-v0.5.0-win64"
 
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
@@ -39,17 +39,17 @@ pause
 "%~dp0shvungup.exe" "%~dp0samples\ShvungUpDemo.apk"
 "@ | Set-Content -Encoding ASCII (Join-Path $StageDir "Run_Demo_App.bat")
 
-$ZipPath = Join-Path $DistDir "ShvungUp-v0.4.1-win64.zip"
+$ZipPath = Join-Path $DistDir "ShvungUp-v0.5.0-win64.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipPath -CompressionLevel Optimal
 
 # Package OPTIONAL Google Play / Store Extension (separate opt-in ZIP)
-$PlayZipPath = Join-Path $DistDir "ShvungUp-PlayStore-Extension-v0.4.1.zip"
+$PlayZipPath = Join-Path $DistDir "ShvungUp-PlayStore-Extension-v0.5.0.zip"
 if (Test-Path $PlayZipPath) { Remove-Item -Force $PlayZipPath }
 Compress-Archive -Path (Join-Path $Root "extensions\play-store-addon\*") -DestinationPath $PlayZipPath -CompressionLevel Optimal
 
 # Package OPTIONAL Google Services (microG) Account & GPS Manager Extension (separate opt-in ZIP)
-$MicrogZipPath = Join-Path $DistDir "ShvungUp-MicroG-Extension-v0.4.1.zip"
+$MicrogZipPath = Join-Path $DistDir "ShvungUp-MicroG-Extension-v0.5.0.zip"
 if (Test-Path $MicrogZipPath) { Remove-Item -Force $MicrogZipPath }
 Compress-Archive -Path (Join-Path $Root "extensions\microg-addon\*") -DestinationPath $MicrogZipPath -CompressionLevel Optimal
 

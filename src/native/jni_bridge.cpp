@@ -1,23 +1,21 @@
 #include "opengesher/native_bridge.h"
 
+#if defined(__x86_64__) || defined(_M_X64)
+#define OG_SYSV __attribute__((sysv_abi))
+#else
+#define OG_SYSV
+#endif
+
 namespace og {
 
-// Minimal JNI 1.6 function table wired directly to NativeBridge + DalvikVM
+// Standard JNI 1.6 function table (240 slots at exact JNINativeInterface_ offsets)
 struct JniEnvTable {
-    void* reserved0;
-    void* reserved1;
-    void* reserved2;
-    void* reserved3;
-    int (*GetVersion)(void* env);
-    uint64_t (*FindClass)(void* env, const char* name);
-    uint64_t (*NewStringUTF)(void* env, const char* utf);
-    const char* (*GetStringUTFChars)(void* env, uint64_t str, uint8_t* isCopy);
+    void* fn[240];
     NativeBridge* bridge;
+    void* paired_env;
 };
 
-static int jni_GetVersion(void*) { return 0x00010006; } // JNI_VERSION_1_6
-
-static uint64_t jni_FindClass(void* env, const char* name) {
+static __attribute__((noinline)) uint64_t jni_FindClass_impl(void* env, const char* name) noexcept {
     auto* tbl = *reinterpret_cast<JniEnvTable**>(env);
     if (!tbl || !tbl->bridge || !tbl->bridge->vm() || !name) return 0;
     auto c = tbl->bridge->vm()->new_object("Ljava/lang/Class;");
@@ -25,13 +23,13 @@ static uint64_t jni_FindClass(void* env, const char* name) {
     return tbl->bridge->to_jobject(c);
 }
 
-static uint64_t jni_NewStringUTF(void* env, const char* utf) {
+static __attribute__((noinline)) uint64_t jni_NewStringUTF_impl(void* env, const char* utf) noexcept {
     auto* tbl = *reinterpret_cast<JniEnvTable**>(env);
     if (!tbl || !tbl->bridge || !tbl->bridge->vm()) return 0;
     return tbl->bridge->to_jobject(tbl->bridge->vm()->new_string(utf ? utf : ""));
 }
 
-static const char* jni_GetStringUTFChars(void* env, uint64_t str, uint8_t* isCopy) {
+static __attribute__((noinline)) const char* jni_GetStringUTFChars_impl(void* env, uint64_t str, uint8_t* isCopy) noexcept {
     auto* tbl = *reinterpret_cast<JniEnvTable**>(env);
     if (isCopy) *isCopy = 0;
     if (!tbl || !tbl->bridge) return "";
@@ -39,16 +37,78 @@ static const char* jni_GetStringUTFChars(void* env, uint64_t str, uint8_t* isCop
     return o ? o->str_val.c_str() : "";
 }
 
+static __attribute__((noinline)) int jni_GetStringUTFLength_impl(void* env, uint64_t str) noexcept {
+    auto* tbl = *reinterpret_cast<JniEnvTable**>(env);
+    if (!tbl || !tbl->bridge) return 0;
+    auto o = tbl->bridge->from_jobject(str);
+    return o ? static_cast<int>(o->str_val.size()) : 0;
+}
+
+static __attribute__((noinline)) int jni_GetArrayLength_impl(void* env, uint64_t arr) noexcept {
+    auto* tbl = *reinterpret_cast<JniEnvTable**>(env);
+    if (!tbl || !tbl->bridge) return 0;
+    auto o = tbl->bridge->from_jobject(arr);
+    return o ? static_cast<int>(o->array_elems.size()) : 0;
+}
+
+static __attribute__((noinline)) uint8_t jni_ExceptionCheck_impl(void* env) noexcept {
+    auto* tbl = *reinterpret_cast<JniEnvTable**>(env);
+    return (tbl && tbl->bridge && tbl->bridge->vm() && tbl->bridge->vm()->has_exception()) ? 1 : 0;
+}
+
+static uint64_t OG_SYSV jni_noop() noexcept { return 0; }
+static int OG_SYSV jni_GetVersion(void*) noexcept { return 0x00010006; } // JNI_VERSION_1_6
+
+static int OG_SYSV jni_GetEnv(void* vm_ptr, void** penv, int /*version*/) noexcept {
+    auto* tbl = *reinterpret_cast<JniEnvTable**>(vm_ptr);
+    if (penv) *penv = (tbl && tbl->paired_env) ? tbl->paired_env : vm_ptr;
+    return 0; // JNI_OK
+}
+
+static uint64_t OG_SYSV jni_FindClass(void* env, const char* name) noexcept {
+    return jni_FindClass_impl(env, name);
+}
+
+static uint64_t OG_SYSV jni_NewStringUTF(void* env, const char* utf) noexcept {
+    return jni_NewStringUTF_impl(env, utf);
+}
+
+static const char* OG_SYSV jni_GetStringUTFChars(void* env, uint64_t str, uint8_t* isCopy) noexcept {
+    return jni_GetStringUTFChars_impl(env, str, isCopy);
+}
+
+static int OG_SYSV jni_GetStringUTFLength(void* env, uint64_t str) noexcept {
+    return jni_GetStringUTFLength_impl(env, str);
+}
+
+static int OG_SYSV jni_GetArrayLength(void* env, uint64_t arr) noexcept {
+    return jni_GetArrayLength_impl(env, arr);
+}
+
+static uint8_t OG_SYSV jni_ExceptionCheck(void* env) noexcept {
+    return jni_ExceptionCheck_impl(env);
+}
+
 NativeBridge::NativeBridge() {
     auto* tbl = new JniEnvTable{};
-    tbl->GetVersion = &jni_GetVersion;
-    tbl->FindClass = &jni_FindClass;
-    tbl->NewStringUTF = &jni_NewStringUTF;
-    tbl->GetStringUTFChars = &jni_GetStringUTFChars;
+    for (auto& p : tbl->fn) p = reinterpret_cast<void*>(&jni_noop);
+    tbl->fn[4]   = reinterpret_cast<void*>(&jni_GetVersion);          // GetVersion
+    tbl->fn[6]   = reinterpret_cast<void*>(&jni_FindClass);           // FindClass
+    tbl->fn[167] = reinterpret_cast<void*>(&jni_NewStringUTF);        // NewStringUTF
+    tbl->fn[168] = reinterpret_cast<void*>(&jni_GetStringUTFLength);  // GetStringUTFLength
+    tbl->fn[169] = reinterpret_cast<void*>(&jni_GetStringUTFChars);   // GetStringUTFChars
+    tbl->fn[171] = reinterpret_cast<void*>(&jni_GetArrayLength);      // GetArrayLength
+    tbl->fn[228] = reinterpret_cast<void*>(&jni_ExceptionCheck);      // ExceptionCheck
     tbl->bridge = this;
     auto** env = new JniEnvTable*(tbl);
     jni_env_ptr_ = env;
-    java_vm_ptr_ = env;
+
+    auto* vm_tbl = new JniEnvTable{};
+    for (auto& p : vm_tbl->fn) p = reinterpret_cast<void*>(&jni_noop);
+    vm_tbl->fn[6] = reinterpret_cast<void*>(&jni_GetEnv); // JavaVM::GetEnv
+    vm_tbl->bridge = this;
+    vm_tbl->paired_env = env;
+    java_vm_ptr_ = new JniEnvTable*(vm_tbl);
 
     arm64_.set_host_call_handler([this](uint64_t target, uint64_t* x) -> uint64_t {
         // Dispatch ARM64 calls to Bionic shims
@@ -68,6 +128,12 @@ NativeBridge::NativeBridge() {
 }
 
 NativeBridge::~NativeBridge() {
+    if (java_vm_ptr_) {
+        auto** jvm = reinterpret_cast<JniEnvTable**>(java_vm_ptr_);
+        delete *jvm;
+        delete jvm;
+        java_vm_ptr_ = nullptr;
+    }
     if (jni_env_ptr_) {
         auto** env = reinterpret_cast<JniEnvTable**>(jni_env_ptr_);
         delete *env;
@@ -162,14 +228,11 @@ bool NativeBridge::invoke_jni_method(const std::string& class_desc,
         if (it == elf->exports.end()) continue;
 
         uint64_t jargs[6]{};
+        int expected_instance = DalvikVM::count_proto_args(proto_desc, false);
+        bool is_static = (static_cast<int>(args.size()) < expected_instance);
         jargs[0] = reinterpret_cast<uint64_t>(jni_env_ptr_);
-        jargs[1] = (!args.empty() && args[0].obj) ? to_jobject(args[0].obj) : 0;
+        jargs[1] = (!is_static && !args.empty() && args[0].obj) ? to_jobject(args[0].obj) : 0;
         for (size_t i = 0; i < args.size() && i < 4; ++i) {
-            // Static native methods pass args starting at args[0] into jargs[2..]
-            // Instance native methods pass `this` in args[0], rest in args[1..]
-            // Detect static vs instance via args count vs proto params
-            int expected_instance = DalvikVM::count_proto_args(proto_desc, false);
-            bool is_static = (static_cast<int>(args.size()) < expected_instance);
             size_t src_idx = is_static ? i : (i + 1);
             if (src_idx >= args.size()) break;
             const auto& v = args[src_idx];

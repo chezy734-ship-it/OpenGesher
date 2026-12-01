@@ -250,6 +250,10 @@ std::shared_ptr<LoadedElf> ElfLoader::load_from_memory(const std::string& name,
                         elf->external_trampolines[*target] = sname;
                     } else if (auto it = elf->exports.find(sname); it != elf->exports.end()) {
                         *target = it->second;
+                    } else if (rtype == elf64::R_X86_64_JUMP_SLOT || rtype == elf64::R_AARCH64_JUMP_SLOT) {
+                        static auto unresolved_plt = +[]() -> uint64_t { return 0; };
+                        OG_LOGD("ElfLoader", "Unresolved PLT symbol in " + name + ": " + sname);
+                        *target = reinterpret_cast<uint64_t>(unresolved_plt);
                     }
                 }
             }
@@ -257,6 +261,31 @@ std::shared_ptr<LoadedElf> ElfLoader::load_from_memory(const std::string& name,
 
         apply_relas(rela_va, rela_sz);
         apply_relas(jmprel_va, jmprel_sz);
+
+        // Patch Linux x86_64 TLS stack-canary loads (`mov reg, qword ptr fs:[0x28]`:
+        // 64 48 8B <modrm> 25 28 00 00 00) to constant stack canary so Win64 FS=0 doesn't fault.
+        if (elf->arch == ElfArch::X86_64 && elf->image_size >= 9) {
+            uint8_t* p = elf->image_base;
+            size_t limit = elf->image_size - 9;
+            int patched = 0;
+            for (size_t i = 0; i <= limit; ++i) {
+                if (p[i] == 0x64 && p[i + 1] == 0x48 && p[i + 2] == 0x8B &&
+                    (p[i + 3] & 0xC7) == 0x04 && p[i + 4] == 0x25 &&
+                    p[i + 5] == 0x28 && p[i + 6] == 0x00 && p[i + 7] == 0x00 && p[i + 8] == 0x00) {
+                    uint8_t reg = (p[i + 3] >> 3) & 0x07;
+                    p[i]     = 0x48;
+                    p[i + 1] = 0xC7;
+                    p[i + 2] = static_cast<uint8_t>(0xC0 | reg);
+                    p[i + 3] = 0x44; p[i + 4] = 0x33; p[i + 5] = 0x22; p[i + 6] = 0x11;
+                    p[i + 7] = 0x90; p[i + 8] = 0x90;
+                    i += 8;
+                    ++patched;
+                }
+            }
+            if (patched > 0) {
+                OG_LOGD("ElfLoader", "Patched " + std::to_string(patched) + " Linux fs:0x28 stack-canary load(s) in " + name);
+            }
+        }
 
         if (init_arr_va && init_arr_sz) {
             const auto* arr = reinterpret_cast<const uint64_t*>(elf->load_bias + init_arr_va);

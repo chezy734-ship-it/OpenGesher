@@ -129,6 +129,15 @@ ObjPtr DalvikVM::new_string(const std::string& utf8) {
     return o;
 }
 
+ObjPtr DalvikVM::get_class_object(const std::string& class_desc) {
+    auto it = class_objects_.find(class_desc);
+    if (it != class_objects_.end()) return it->second;
+    auto c = new_object("Ljava/lang/Class;");
+    c->str_val = class_desc;
+    class_objects_[class_desc] = c;
+    return c;
+}
+
 ObjPtr DalvikVM::new_array(const std::string& array_desc, size_t len) {
     auto o = std::make_shared<VmObject>();
     o->class_desc = array_desc;
@@ -319,6 +328,19 @@ std::shared_ptr<VmMethod> DalvikVM::resolve_method(const std::string& class_desc
         auto cit = classes_.find(cur);
         if (cit != classes_.end()) {
             materialize_class(*cit->second);
+            // Allow wildcard native overrides for Java/Android framework shims (handles R8-obfuscated signatures)
+            if (cur.rfind("Landroid", 0) == 0 || cur.rfind("Ljava/", 0) == 0) {
+                auto wit = wildcard_natives_.find(cur + "::" + name);
+                if (wit != wildcard_natives_.end()) {
+                    auto wm = std::make_shared<VmMethod>();
+                    wm->class_desc = cur;
+                    wm->name = name;
+                    wm->proto_desc = proto;
+                    wm->access_flags = ACC_NATIVE;
+                    wm->native_fn = wit->second;
+                    return wm;
+                }
+            }
             auto mit = cit->second->methods.find(name + proto);
             if (mit != cit->second->methods.end()) return mit->second;
             // Wildcard native check on this exact class
@@ -511,6 +533,7 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
     while (pc < n) {
         ++insn_counter_;
         if (++local_steps > 2'000'000ULL) {
+            OG_LOGW("DalvikVM", "Instruction limit reached in " + method.class_desc + "->" + method.name + method.proto_desc);
             throw_exception("Ljava/lang/RuntimeException;", "Instruction limit reached");
             return Value::null_val();
         }
@@ -613,9 +636,7 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
                 break;
             }
             case 0x1c: { // const-class
-                auto cls_obj = new_object("Ljava/lang/Class;");
-                cls_obj->str_val = dex.type_at(insns[pc + 1]);
-                regs[aa] = Value::from_obj(cls_obj);
+                regs[aa] = Value::from_obj(get_class_object(dex.type_at(insns[pc + 1])));
                 pc += 2;
                 break;
             }
@@ -843,7 +864,8 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
                 int arr = insns[pc + 1] & 0xFF, idx = (insns[pc + 1] >> 8) & 0xFF;
                 int32_t i = regs[idx].as_int();
                 if (!regs[arr].obj || i < 0 || static_cast<size_t>(i) >= regs[arr].obj->array_elems.size()) {
-                    throw_exception("Ljava/lang/ArrayIndexOutOfBoundsException;", "Index " + std::to_string(i));
+                    throw_exception("Ljava/lang/ArrayIndexOutOfBoundsException;",
+                                    "Index " + std::to_string(i) + " in " + method.class_desc + "." + method.name);
                     if (!handle_exception(cur_pc)) return Value::null_val();
                     break;
                 }
@@ -855,7 +877,8 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
                 int arr = insns[pc + 1] & 0xFF, idx = (insns[pc + 1] >> 8) & 0xFF;
                 int32_t i = regs[idx].as_int();
                 if (!regs[arr].obj || i < 0 || static_cast<size_t>(i) >= regs[arr].obj->array_elems.size()) {
-                    throw_exception("Ljava/lang/ArrayIndexOutOfBoundsException;", "Index " + std::to_string(i));
+                    throw_exception("Ljava/lang/ArrayIndexOutOfBoundsException;",
+                                    "Index " + std::to_string(i) + " in " + method.class_desc + "." + method.name);
                     if (!handle_exception(cur_pc)) return Value::null_val();
                     break;
                 }

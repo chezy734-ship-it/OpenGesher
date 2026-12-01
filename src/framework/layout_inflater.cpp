@@ -73,8 +73,10 @@ ViewType LayoutInflater::tag_to_view_type(const std::string& tag) {
         simple == "ViewFlipper" || simple == "HorizontalScrollView") return ViewType::FrameLayout;
     if (simple == "RelativeLayout") return ViewType::RelativeLayout;
     if (simple == "ScrollView" || simple == "NestedScrollView") return ViewType::ScrollView;
-    if (simple == "TextView" || simple == "AppCompatTextView" || simple == "MaterialTextView") return ViewType::TextView;
-    if (simple == "Button" || simple == "AppCompatButton" || simple == "MaterialButton") return ViewType::Button;
+    if (simple == "TextView" || simple == "AppCompatTextView" || simple == "MaterialTextView" ||
+        simple == "OpenSansTextView") return ViewType::TextView;
+    if (simple == "Button" || simple == "AppCompatButton" || simple == "MaterialButton" ||
+        simple == "ShadowButton") return ViewType::Button;
     if (simple == "EditText" || simple == "AppCompatEditText" || simple == "TextInputEditText") return ViewType::EditText;
     if (simple == "ImageView" || simple == "AppCompatImageView" || simple == "ImageButton" ||
         simple == "AppCompatImageButton" || simple == "FloatingActionButton") return ViewType::ImageView;
@@ -213,12 +215,20 @@ std::shared_ptr<ViewNode> LayoutInflater::inflate_node(const ApkPackage& apk,
             v->type = ViewType::WebView;
         } else if (vm.is_instance_of(vm_cls, "Landroid/widget/EditText;")) {
             v->type = ViewType::EditText;
+        } else if (vm.is_instance_of(vm_cls, "Landroid/widget/CheckBox;")) {
+            v->type = ViewType::CheckBox;
+        } else if (vm.is_instance_of(vm_cls, "Landroid/widget/Switch;") ||
+                   vm.is_instance_of(vm_cls, "Landroidx/appcompat/widget/SwitchCompat;")) {
+            v->type = ViewType::Switch;
         } else if (vm.is_instance_of(vm_cls, "Landroid/widget/Button;")) {
             v->type = ViewType::Button;
         } else if (vm.is_instance_of(vm_cls, "Landroid/widget/TextView;")) {
             v->type = ViewType::TextView;
         } else if (vm.is_instance_of(vm_cls, "Landroid/widget/ImageView;")) {
             v->type = ViewType::ImageView;
+        } else if (vm.is_instance_of(vm_cls, "Landroid/widget/ScrollView;") ||
+                   vm.is_instance_of(vm_cls, "Landroidx/core/widget/NestedScrollView;")) {
+            v->type = ViewType::ScrollView;
         }
     } else if (xml->tag == "ViewSwitcher" || xml->tag == "ViewAnimator") {
         vm_cls = "Landroid/widget/ViewSwitcher;";
@@ -425,6 +435,16 @@ std::shared_ptr<ViewNode> LayoutInflater::inflate_node(const ApkPackage& apk,
             v->gravity |= 0x10;
         } else if (a.name == "layout_centerInParent" && a.typed_value.data != 0) {
             v->gravity |= 0x11;
+        } else if (a.name == "tag") {
+            std::string t = apk.resolve_attr_string(a);
+            if (!t.empty()) {
+                v->vm_object->set_field("__tag__", Value::from_obj(vm.new_string(t)));
+            }
+        } else if (a.name == "onClick") {
+            std::string oc = apk.resolve_attr_string(a);
+            if (!oc.empty()) {
+                v->vm_object->set_field("__xml_onclick__", Value::from_obj(vm.new_string(oc)));
+            }
         } else if (a.name == "visibility") {
             std::string s = apk.resolve_attr_string(a);
             if (s == "gone" || a.typed_value.data == 2) v->gone = true;

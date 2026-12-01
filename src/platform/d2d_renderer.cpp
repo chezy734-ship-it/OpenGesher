@@ -148,6 +148,7 @@ struct D2DRenderer::Impl {
     std::unordered_map<std::string, ID2D1Bitmap*> bitmap_cache;
     std::unordered_map<uint32_t, IDWriteTextFormat*> text_format_cache;
     static constexpr size_t MAX_CACHED_BITMAPS = 32;
+    float zoom_scale = 1.0f;
 
     ~Impl() {
         discard_device_resources();
@@ -179,9 +180,10 @@ struct D2DRenderer::Impl {
         HDC sdc = GetDC(hwnd);
         float sys_dpi = sdc ? static_cast<float>(GetDeviceCaps(sdc, LOGPIXELSX)) : 96.0f;
         if (sdc) ReleaseDC(hwnd, sdc);
+        float eff_dpi = sys_dpi * std::clamp(zoom_scale, 0.50f, 2.50f);
 
         HRESULT hr = d2d_factory->CreateHwndRenderTarget(
-            D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), sys_dpi, sys_dpi),
+            D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), eff_dpi, eff_dpi),
             D2D1::HwndRenderTargetProperties(hwnd, sz),
             &hwnd_rt);
         if (FAILED(hr)) return false;
@@ -499,6 +501,21 @@ void D2DRenderer::render(const AndroidRuntime& runtime) {
     }
 }
 
+void D2DRenderer::set_zoom_scale(float zoom) {
+    impl_->zoom_scale = std::clamp(zoom, 0.50f, 2.50f);
+    if (impl_->hwnd_rt) {
+        HDC sdc = GetDC(impl_->hwnd);
+        float sys_dpi = sdc ? static_cast<float>(GetDeviceCaps(sdc, LOGPIXELSX)) : 96.0f;
+        if (sdc) ReleaseDC(impl_->hwnd, sdc);
+        float eff_dpi = sys_dpi * impl_->zoom_scale;
+        impl_->hwnd_rt->SetDpi(eff_dpi, eff_dpi);
+    }
+}
+
+float D2DRenderer::zoom_scale() const {
+    return impl_->zoom_scale;
+}
+
 bool D2DRenderer::render_to_png(const AndroidRuntime& runtime, const std::string& png_path, uint32_t width, uint32_t height) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (!initialize(nullptr) || !impl_->wic_factory) return false;
@@ -507,6 +524,7 @@ bool D2DRenderer::render_to_png(const AndroidRuntime& runtime, const std::string
     float sys_dpi = screen_dc ? static_cast<float>(GetDeviceCaps(screen_dc, LOGPIXELSX)) : 96.0f;
     if (screen_dc) ReleaseDC(nullptr, screen_dc);
     float scale = std::max(1.0f, sys_dpi / 96.0f);
+    float eff_dpi = sys_dpi * std::clamp(impl_->zoom_scale, 0.50f, 2.50f);
     uint32_t px_w = static_cast<uint32_t>(std::lround(width * scale));
     uint32_t px_h = static_cast<uint32_t>(std::lround(height * scale));
 
@@ -515,13 +533,13 @@ bool D2DRenderer::render_to_png(const AndroidRuntime& runtime, const std::string
                                                 WICBitmapCacheOnDemand, &wic_bmp)) || !wic_bmp) {
         return false;
     }
-    wic_bmp->SetResolution(sys_dpi, sys_dpi);
+    wic_bmp->SetResolution(eff_dpi, eff_dpi);
 
     ID2D1RenderTarget* wic_rt = nullptr;
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        sys_dpi, sys_dpi);
+        eff_dpi, eff_dpi);
     if (FAILED(impl_->d2d_factory->CreateWicBitmapRenderTarget(wic_bmp, props, &wic_rt)) || !wic_rt) {
         wic_bmp->Release();
         return false;

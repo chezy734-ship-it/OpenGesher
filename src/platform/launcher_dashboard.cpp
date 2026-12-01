@@ -1,4 +1,5 @@
 #include "opengesher/platform.h"
+#include <algorithm>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -22,7 +23,7 @@ std::vector<InstalledExtension> discover_extensions() {
 
     auto exe_dir = fs_path(ShellIntegration::current_exe_path()).parent_path();
     search_roots.push_back(exe_dir / "extensions");
-    auto local_ext = fs_path(HardwareBridge::get_app_data_dir("_system")).parent_path().parent_path() / "extensions";
+    auto local_ext = fs_path(HardwareBridge::get_root_data_dir()) / "extensions";
     search_roots.push_back(local_ext);
 
     auto extract_json_str = [](const std::string& json, const std::string& key) -> std::string {
@@ -69,7 +70,8 @@ std::vector<InstalledExtension> discover_extensions() {
 
 void LauncherDashboard::populate(AndroidRuntime& runtime,
                                  void* hwnd,
-                                 std::function<void(const std::string&)> on_launch_apk) {
+                                 std::function<void(const std::string&)> on_launch_apk,
+                                 std::function<void(float)> on_set_zoom) {
     HardwareBridge::load_settings();
     auto& st = HardwareBridge::settings();
 
@@ -256,6 +258,9 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
             << "Bluetooth: " << bt_r.size() << " radio(s) | " << bt_d.size() << " paired device(s)\n"
             << "Camera: " << cams.size() << " device(s) | Audio: " << aud.size() << " output(s) ("
             << HardwareBridge::get_master_volume_percent() << "%)\n"
+            << "Profile: " << HardwareBridge::active_profile_name()
+            << " (" << HardwareBridge::active_profile_id() << ")"
+            << " | Zoom: " << HardwareBridge::settings().app_zoom_percent << "%\n"
             << "Battery: " << bat.percent << "%" << (bat.charging ? " (Charging)" : (bat.ac_online ? " (AC)" : "")) << "\n"
             << "Google / microG: " << (HardwareBridge::settings().gms_enabled ? "Enabled" : "Disabled")
             << " | Account: " << (gacc.signed_in ? gacc.email : "None (Anonymous)")
@@ -394,6 +399,205 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
     win_bt_btn->mar_l = 6;
     win_bt_btn->native_on_click = [](ViewNode&) { HardwareBridge::open_windows_settings("ms-settings:bluetooth"); };
     sys_row->add_child(win_bt_btn);
+
+    // ========================================================================
+    // 3b. Display Zoom & Multi-Profile Account Separation Card
+    // ========================================================================
+    auto prof_card = std::make_shared<ViewNode>();
+    prof_card->type = ViewType::LinearLayout;
+    prof_card->orientation = Orientation::Vertical;
+    prof_card->lp_width = -1;
+    prof_card->bg_color = 0xFFFFFFFF;
+    prof_card->corner_radius = 12.0f;
+    prof_card->pad_l = prof_card->pad_r = 16;
+    prof_card->pad_t = prof_card->pad_b = 14;
+    prof_card->mar_t = 14;
+    root->add_child(prof_card);
+
+    auto prof_title = std::make_shared<ViewNode>();
+    prof_title->type = ViewType::TextView;
+    prof_title->text = "Display Zoom & Account Profiles";
+    prof_title->text_size = 15.0f;
+    prof_title->text_bold = true;
+    prof_title->text_color = 0xFF0F172A;
+    prof_card->add_child(prof_title);
+
+    auto prof_info = std::make_shared<ViewNode>();
+    prof_info->type = ViewType::TextView;
+    prof_info->lp_width = -1;
+    prof_info->text_size = 12.5f;
+    prof_info->text_color = 0xFF475569;
+    prof_info->bg_color = 0xFFF8FAFC;
+    prof_info->corner_radius = 8.0f;
+    prof_info->pad_l = prof_info->pad_r = 10;
+    prof_info->pad_t = prof_info->pad_b = 8;
+    prof_info->mar_t = 8;
+    prof_card->add_child(prof_info);
+
+    auto zoom_row = std::make_shared<ViewNode>();
+    zoom_row->type = ViewType::LinearLayout;
+    zoom_row->orientation = Orientation::Horizontal;
+    zoom_row->lp_width = -1;
+    zoom_row->mar_t = 10;
+    prof_card->add_child(zoom_row);
+
+    auto zoom_out_btn = std::make_shared<ViewNode>();
+    zoom_out_btn->type = ViewType::Button;
+    zoom_out_btn->weight = 1.0f;
+    zoom_out_btn->text = "Zoom -10%";
+    zoom_out_btn->bg_color = 0xFF334155;
+    zoom_out_btn->text_color = 0xFFFFFFFF;
+    zoom_out_btn->corner_radius = 8.0f;
+    zoom_out_btn->mar_r = 4;
+
+    auto zoom_reset_btn = std::make_shared<ViewNode>();
+    zoom_reset_btn->type = ViewType::Button;
+    zoom_reset_btn->weight = 1.2f;
+    zoom_reset_btn->bg_color = 0xFF0F766E;
+    zoom_reset_btn->text_color = 0xFFFFFFFF;
+    zoom_reset_btn->corner_radius = 8.0f;
+    zoom_reset_btn->mar_l = 4;
+    zoom_reset_btn->mar_r = 4;
+
+    auto zoom_in_btn = std::make_shared<ViewNode>();
+    zoom_in_btn->type = ViewType::Button;
+    zoom_in_btn->weight = 1.0f;
+    zoom_in_btn->text = "Zoom +10%";
+    zoom_in_btn->bg_color = 0xFF334155;
+    zoom_in_btn->text_color = 0xFFFFFFFF;
+    zoom_in_btn->corner_radius = 8.0f;
+    zoom_in_btn->mar_l = 4;
+
+    auto refresh_prof_info = [prof_info, zoom_reset_btn]() {
+        auto profs = HardwareBridge::list_profiles();
+        std::string cur_id = HardwareBridge::active_profile_id();
+        auto acc = HardwareBridge::get_google_account();
+        std::ostringstream oss;
+        oss << "Active Profile: " << HardwareBridge::active_profile_name() << " [" << cur_id << "]\n"
+            << "Google Account: " << (acc.signed_in ? acc.email : "None (Anonymous)") << "\n"
+            << "Data Dir: " << HardwareBridge::get_app_data_dir("app.id") << "\n"
+            << "Profiles (" << profs.size() << "): ";
+        for (size_t i = 0; i < profs.size(); ++i) {
+            if (i > 0) oss << ", ";
+            oss << (profs[i].id == cur_id ? ("*" + profs[i].display_name) : profs[i].display_name);
+        }
+        oss << "\nZoom: " << HardwareBridge::settings().app_zoom_percent
+            << "%  (Ctrl+Wheel or Ctrl + / - / 0)";
+        prof_info->text = oss.str();
+        zoom_reset_btn->text = "Zoom: " + std::to_string(HardwareBridge::settings().app_zoom_percent) + "%";
+    };
+    refresh_prof_info();
+
+    auto apply_pct = [&runtime, on_set_zoom, refresh_status, refresh_prof_info](int target_pct) {
+        target_pct = std::clamp(target_pct, 50, 250);
+        if (on_set_zoom) {
+            on_set_zoom(static_cast<float>(target_pct) / 100.0f);
+        } else {
+            HardwareBridge::settings().app_zoom_percent = target_pct;
+            HardwareBridge::save_settings();
+            runtime.show_toast("Zoom: " + std::to_string(target_pct) + "%", 1500);
+        }
+        refresh_status();
+        refresh_prof_info();
+    };
+    zoom_out_btn->native_on_click = [apply_pct](ViewNode&) {
+        apply_pct(HardwareBridge::settings().app_zoom_percent - 10);
+    };
+    zoom_reset_btn->native_on_click = [apply_pct](ViewNode&) {
+        apply_pct(100);
+    };
+    zoom_in_btn->native_on_click = [apply_pct](ViewNode&) {
+        apply_pct(HardwareBridge::settings().app_zoom_percent + 10);
+    };
+    zoom_row->add_child(zoom_out_btn);
+    zoom_row->add_child(zoom_reset_btn);
+    zoom_row->add_child(zoom_in_btn);
+
+    auto prof_row = std::make_shared<ViewNode>();
+    prof_row->type = ViewType::LinearLayout;
+    prof_row->orientation = Orientation::Horizontal;
+    prof_row->lp_width = -1;
+    prof_row->mar_t = 8;
+    prof_card->add_child(prof_row);
+
+    auto switch_prof_btn = std::make_shared<ViewNode>();
+    switch_prof_btn->type = ViewType::Button;
+    switch_prof_btn->weight = 1.1f;
+    switch_prof_btn->text = "Switch Profile";
+    switch_prof_btn->bg_color = 0xFF2563EB;
+    switch_prof_btn->text_color = 0xFFFFFFFF;
+    switch_prof_btn->corner_radius = 8.0f;
+    switch_prof_btn->mar_r = 4;
+    switch_prof_btn->native_on_click = [&runtime, refresh_status, refresh_prof_info](ViewNode&) {
+        auto profs = HardwareBridge::list_profiles();
+        if (profs.size() <= 1) {
+            HardwareBridge::create_profile("work", "Work");
+            profs = HardwareBridge::list_profiles();
+        }
+        std::string cur = HardwareBridge::active_profile_id();
+        size_t next_idx = 0;
+        for (size_t i = 0; i < profs.size(); ++i) {
+            if (profs[i].id == cur) {
+                next_idx = (i + 1) % profs.size();
+                break;
+            }
+        }
+        HardwareBridge::set_active_profile(profs[next_idx].id, true);
+        refresh_status();
+        refresh_prof_info();
+        runtime.show_toast("Switched profile -> " + profs[next_idx].display_name, 2000);
+    };
+    prof_row->add_child(switch_prof_btn);
+
+    auto new_prof_btn = std::make_shared<ViewNode>();
+    new_prof_btn->type = ViewType::Button;
+    new_prof_btn->weight = 1.0f;
+    new_prof_btn->text = "+ New Profile";
+    new_prof_btn->bg_color = 0xFF059669;
+    new_prof_btn->text_color = 0xFFFFFFFF;
+    new_prof_btn->corner_radius = 8.0f;
+    new_prof_btn->mar_l = 4;
+    new_prof_btn->mar_r = 4;
+    new_prof_btn->native_on_click = [&runtime, refresh_status, refresh_prof_info](ViewNode&) {
+        auto profs = HardwareBridge::list_profiles();
+        int idx = static_cast<int>(profs.size()) + 1;
+        std::string new_id = "profile" + std::to_string(idx);
+        std::string new_name = "Account " + std::to_string(idx);
+        for (const auto& p : profs) {
+            if (p.id == new_id) {
+                ++idx;
+                new_id = "profile" + std::to_string(idx);
+                new_name = "Account " + std::to_string(idx);
+            }
+        }
+        HardwareBridge::create_profile(new_id, new_name);
+        HardwareBridge::set_active_profile(new_id, true);
+        refresh_status();
+        refresh_prof_info();
+        runtime.show_toast("Created & active: " + new_name, 2000);
+    };
+    prof_row->add_child(new_prof_btn);
+
+    auto del_prof_btn = std::make_shared<ViewNode>();
+    del_prof_btn->type = ViewType::Button;
+    del_prof_btn->weight = 0.9f;
+    del_prof_btn->text = "Delete";
+    del_prof_btn->bg_color = 0xFFDC2626;
+    del_prof_btn->text_color = 0xFFFFFFFF;
+    del_prof_btn->corner_radius = 8.0f;
+    del_prof_btn->mar_l = 4;
+    del_prof_btn->native_on_click = [&runtime, refresh_status, refresh_prof_info](ViewNode&) {
+        std::string cur = HardwareBridge::active_profile_id();
+        if (cur == "personal") {
+            runtime.show_toast("Default Personal profile cannot be deleted", 2000);
+            return;
+        }
+        HardwareBridge::delete_profile(cur);
+        refresh_status();
+        refresh_prof_info();
+        runtime.show_toast("Deleted profile: " + cur + " (-> Personal)", 2000);
+    };
+    prof_row->add_child(del_prof_btn);
 
     // ========================================================================
     // 4. Optional Extensions Card (ONLY shown if user explicitly installed extensions!)

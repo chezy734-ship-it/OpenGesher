@@ -34,13 +34,17 @@ std::shared_ptr<ViewNode> ViewNode::hit_test(float x, float y) {
         if (displayed_child >= 0 && static_cast<size_t>(displayed_child) < children.size()) {
             if (auto hit = children[displayed_child]->hit_test(x, cy)) return hit;
         }
-        return shared_from_this();
+    } else {
+        for (auto it = children.rbegin(); it != children.rend(); ++it) {
+            if (auto hit = (*it)->hit_test(x, cy)) return hit;
+        }
     }
 
-    for (auto it = children.rbegin(); it != children.rend(); ++it) {
-        if (auto hit = (*it)->hit_test(x, cy)) return hit;
-    }
-    return shared_from_this();
+    // Only consume the hit if this view itself is interactive; let non-clickable overlay containers pass through!
+    bool interactive = (click_listener != nullptr) || static_cast<bool>(native_on_click) ||
+                       type == ViewType::Button || type == ViewType::EditText ||
+                       type == ViewType::CheckBox || type == ViewType::Switch;
+    return interactive ? shared_from_this() : nullptr;
 }
 
 void ViewNode::measure(float avail_w, float avail_h) {
@@ -244,6 +248,7 @@ void ViewNode::measure(float avail_w, float avail_h) {
         }
         default: { // FrameLayout / ConstraintLayout / ViewSwitcher / RelativeLayout / View
             float max_cw = 0, max_ch = 0;
+            std::unordered_map<uint32_t, float> cl_top, cl_bot;
             for (size_t i = 0; i < children.size(); ++i) {
                 auto& c = children[i];
                 if (c->gone || c->is_guideline) continue;
@@ -251,6 +256,30 @@ void ViewNode::measure(float avail_w, float avail_h) {
                 c->measure(inner_w, inner_h);
                 max_cw = std::max(max_cw, c->measured_w + c->mar_l + c->mar_r);
                 max_ch = std::max(max_ch, c->measured_h + c->mar_t + c->mar_b);
+            }
+            if (is_constraint_layout && lp_height == -2.0f) {
+                for (int pass = 0; pass < 2; ++pass) {
+                    for (auto& c : children) {
+                        if (c->gone || c->is_guideline) continue;
+                        float cy1 = c->mar_t;
+                        if (c->constraint_top_to_top == 0xFFFFFFFFu) {
+                            cy1 = c->mar_t;
+                        } else if (auto it = cl_top.find(c->constraint_top_to_top); it != cl_top.end()) {
+                            cy1 = it->second + c->mar_t;
+                        }
+                        if (c->constraint_top_to_bottom != 0) {
+                            if (auto it = cl_bot.find(c->constraint_top_to_bottom); it != cl_bot.end()) {
+                                cy1 = it->second + c->mar_t;
+                            }
+                        }
+                        float cy2 = cy1 + c->measured_h;
+                        if (c->id != 0) {
+                            cl_top[c->id] = cy1;
+                            cl_bot[c->id] = cy2;
+                        }
+                        max_ch = std::max(max_ch, cy2 + c->mar_b);
+                    }
+                }
             }
             intrinsic_w += max_cw;
             intrinsic_h += max_ch;
@@ -369,9 +398,24 @@ void ViewNode::layout(float left, float top, float right, float bottom) {
                     x2 = cr - c->mar_r;
                 }
                 if (c->lp_height != 0.0f && c->lp_height != -1.0f) {
-                    if (has_t && has_b) { float mid = (y1 + y2) * 0.5f; y1 = mid - c->measured_h * 0.5f; y2 = y1 + c->measured_h; }
-                    else if (has_b && !has_t) { y1 = y2 - c->measured_h; }
-                    else { y2 = y1 + c->measured_h; }
+                    bool has_below_dep = false;
+                    if (c->id != 0) {
+                        for (const auto& s : children) {
+                            if (s && !s->gone && s->constraint_top_to_bottom == c->id) {
+                                has_below_dep = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (has_t && has_b && !has_below_dep && y2 > y1 + c->measured_h) {
+                        float mid = (y1 + y2) * 0.5f;
+                        y1 = mid - c->measured_h * 0.5f;
+                        y2 = y1 + c->measured_h;
+                    } else if (has_b && !has_t) {
+                        y1 = y2 - c->measured_h;
+                    } else {
+                        y2 = y1 + c->measured_h;
+                    }
                 } else if (!has_b) {
                     y2 = cb - c->mar_b;
                 }

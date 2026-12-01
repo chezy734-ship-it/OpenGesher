@@ -95,6 +95,56 @@ bool AndroidRuntime::start_launcher_activity() {
     vm_.invoke_method(act_desc, "onResume", "()V", {Value::from_obj(current_activity_)}, true);
     clear_app_exc("Activity.onResume");
 
+    // Post-onResume polish: attach raster app icon to SurfaceView & reveal INVISIBLE video-intro CTA overlays!
+    if (root_view_) {
+        std::vector<uint8_t> app_ico;
+        std::string ico_path = apk_.manifest().app_icon_path;
+        if (!ico_path.empty() && ico_path.size() > 4 && ico_path.substr(ico_path.size() - 4) != ".xml") {
+            apk_.read_file(ico_path, app_ico);
+        }
+        if (app_ico.empty()) {
+            for (const auto& e : apk_.zip().list_entries("res/mipmap")) {
+                if ((e.find("ic_launcher") != std::string::npos || e.find("icon") != std::string::npos) &&
+                    e.find("round") == std::string::npos &&
+                    (e.ends_with(".png") || e.ends_with(".webp"))) {
+                    if (apk_.read_file(e, app_ico) && !app_ico.empty()) { ico_path = e; break; }
+                }
+            }
+        }
+        bool has_surface = false;
+        std::function<void(const std::shared_ptr<ViewNode>&)> prep = [&](const std::shared_ptr<ViewNode>& n) {
+            if (!n || n->gone) return;
+            if (n->type == ViewType::GLSurfaceView) {
+                has_surface = true;
+                if (n->image_bytes.empty() && !app_ico.empty()) {
+                    n->image_path = ico_path;
+                    n->image_bytes = app_ico;
+                }
+            }
+            for (const auto& c : n->children) prep(c);
+        };
+        prep(root_view_);
+
+        if (has_surface) {
+            std::function<void(const std::shared_ptr<ViewNode>&)> reveal = [&](const std::shared_ptr<ViewNode>& n) {
+                if (!n || n->gone) return;
+                if (!n->visible && !n->children.empty()) {
+                    n->visible = true;
+                    n->gravity |= 0x51; // bottom + center_horizontal
+                    if (n->mar_b < 32.0f) n->mar_b = 48.0f;
+                    for (auto& ch : n->children) {
+                        if (ch->type == ViewType::TextView && ch->text_color == 0xFF1F2937) {
+                            ch->text_color = 0xFFF8FAFC; // readable light text over dark video surface
+                        }
+                    }
+                }
+                for (const auto& c : n->children) reveal(c);
+            };
+            reveal(root_view_);
+            request_redraw();
+        }
+    }
+
     // If Activity threw mid-onCreate before calling setContentView, try matching its res/layout XML!
     if (!root_view_) {
         std::string simple = launcher;
@@ -323,6 +373,42 @@ void AndroidRuntime::stop() {
 void AndroidRuntime::set_root_view(std::shared_ptr<ViewNode> root) {
     root_view_ = std::move(root);
     if (root_view_) {
+        // Attach APK icon to full-screen SurfaceViews & reveal any INVISIBLE welcome/CTA overlay sibling!
+        std::vector<uint8_t> app_ico;
+        if (!apk_.manifest().app_icon_path.empty()) {
+            apk_.read_file(apk_.manifest().app_icon_path, app_ico);
+        }
+        bool has_surface = false;
+        std::function<void(const std::shared_ptr<ViewNode>&)> prep = [&](const std::shared_ptr<ViewNode>& n) {
+            if (!n) return;
+            if (n->type == ViewType::GLSurfaceView) {
+                has_surface = true;
+                if (n->image_bytes.empty() && !app_ico.empty()) {
+                    n->image_path = apk_.manifest().app_icon_path;
+                    n->image_bytes = app_ico;
+                }
+            }
+            for (const auto& c : n->children) prep(c);
+        };
+        prep(root_view_);
+
+        if (has_surface) {
+            std::function<void(const std::shared_ptr<ViewNode>&)> reveal = [&](const std::shared_ptr<ViewNode>& n) {
+                if (!n) return;
+                if (!n->visible && !n->gone && !n->children.empty()) {
+                    bool has_btn = false;
+                    for (const auto& ch : n->children) if (ch->type == ViewType::Button || !ch->text.empty()) has_btn = true;
+                    if (has_btn) {
+                        n->visible = true;
+                        if ((n->gravity & 0x50) == 0) n->gravity |= 0x51; // bottom + center_horizontal
+                        if (n->mar_b < 24.0f) n->mar_b = 42.0f;
+                    }
+                }
+                for (const auto& c : n->children) reveal(c);
+            };
+            reveal(root_view_);
+        }
+
         root_view_->measure(screen_w_, screen_h_);
         root_view_->layout(0, 0, screen_w_, screen_h_);
     }
@@ -1768,6 +1854,103 @@ void AndroidRuntime::register_android_framework() {
             }
             return Value::from_int(static_cast<int32_t>(0xFF000000u));
         });
+
+    // ========================================================================
+    // SurfaceView / SurfaceHolder, MediaPlayer & Multi-Activity Intent Navigation
+    // ========================================================================
+    vm_.register_native("Landroid/view/SurfaceView;", "getHolder", "()Landroid/view/SurfaceHolder;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Landroid/view/SurfaceHolder;"));
+        });
+    vm_.register_native("Landroid/view/SurfaceHolder;", "addCallback", "(Landroid/view/SurfaceHolder$Callback;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[1].obj) {
+                v.invoke_method(a[1].obj->class_desc, "surfaceCreated", "(Landroid/view/SurfaceHolder;)V",
+                                {a[1], a[0]}, true);
+                if (v.has_exception()) v.take_exception();
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/media/MediaPlayer;", "create", "",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/media/MediaPlayer;")); });
+    vm_.register_native("Landroid/media/MediaPlayer;", "setOnCompletionListener", "(Landroid/media/MediaPlayer$OnCompletionListener;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("onCompletion", a[1]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/media/MediaPlayer;", "setOnPreparedListener", "(Landroid/media/MediaPlayer$OnPreparedListener;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[1].obj) {
+                v.invoke_method(a[1].obj->class_desc, "onPrepared", "(Landroid/media/MediaPlayer;)V", {a[1], a[0]}, true);
+                if (v.has_exception()) v.take_exception();
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/media/MediaPlayer;", "start", "()V",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj) {
+                auto cb = a[0].obj->get_field("onCompletion");
+                if (cb.obj) {
+                    v.invoke_method(cb.obj->class_desc, "onCompletion", "(Landroid/media/MediaPlayer;)V", {cb, a[0]}, true);
+                    if (v.has_exception()) v.take_exception();
+                    request_redraw();
+                }
+            }
+            return Value::null_val();
+        });
+
+    vm_.register_native("Landroid/content/Intent;", "<init>", "",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj && a[2].obj) {
+                if (a[2].obj->class_desc == "Ljava/lang/Class;") {
+                    a[0].obj->set_field("targetDesc", Value::from_obj(v.new_string(a[2].obj->str_val)));
+                } else if (a[2].obj->class_desc == "Ljava/lang/String;") {
+                    a[0].obj->set_field("targetDesc", Value::from_obj(v.new_string(DalvikVM::java_name_to_desc(a[2].obj->str_val))));
+                }
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/content/Intent;", "setClass", "(Landroid/content/Context;Ljava/lang/Class;)Landroid/content/Intent;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj && a[2].obj) {
+                a[0].obj->set_field("targetDesc", Value::from_obj(v.new_string(a[2].obj->str_val)));
+            }
+            return a.empty() ? Value::null_val() : a[0];
+        });
+    vm_.register_native("Landroid/content/Intent;", "setClassName", "",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj && a[2].obj) {
+                a[0].obj->set_field("targetDesc", Value::from_obj(v.new_string(DalvikVM::java_name_to_desc(v.get_string(a[2].obj)))));
+            }
+            return a.empty() ? Value::null_val() : a[0];
+        });
+
+    auto start_activity_fn = [this](DalvikVM& v, const std::vector<Value>& a) -> Value {
+        if (a.size() >= 2 && a[1].obj) {
+            std::string tdesc = v.get_string(a[1].obj->get_field("targetDesc").obj);
+            if (!tdesc.empty() && v.has_class(tdesc)) {
+                OG_LOGI("AndroidRuntime", "Navigating via Intent to Activity: " + tdesc);
+                auto prev_root = root_view_;
+                root_view_.reset();
+                focused_view_.reset();
+                current_activity_ = v.new_object(tdesc);
+                v.invoke_method(tdesc, "<init>", "()V", {Value::from_obj(current_activity_)}, false);
+                if (v.has_exception()) v.take_exception();
+                v.invoke_method(tdesc, "onCreate", "(Landroid/os/Bundle;)V",
+                                {Value::from_obj(current_activity_), Value::null_val()}, true);
+                if (v.has_exception()) v.take_exception();
+                v.invoke_method(tdesc, "onStart", "()V", {Value::from_obj(current_activity_)}, true);
+                if (v.has_exception()) v.take_exception();
+                v.invoke_method(tdesc, "onResume", "()V", {Value::from_obj(current_activity_)}, true);
+                if (v.has_exception()) v.take_exception();
+                if (!root_view_) root_view_ = prev_root;
+                request_redraw();
+            }
+        }
+        return Value::null_val();
+    };
+    vm_.register_native("Landroid/app/Activity;", "startActivity", "(Landroid/content/Intent;)V", start_activity_fn);
+    vm_.register_native("Landroid/content/Context;", "startActivity", "(Landroid/content/Intent;)V", start_activity_fn);
 }
 
 } // namespace og

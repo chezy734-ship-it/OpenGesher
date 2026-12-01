@@ -174,8 +174,15 @@ bool ShellIntegration::install_application(bool silent) {
     std::string dst_exe = install_dir + "\\shvungup.exe";
 
     if (fs_path(src_exe) != fs_path(dst_exe)) {
-        std::filesystem::copy_file(fs_path(src_exe), fs_path(dst_exe),
-                                   std::filesystem::copy_options::overwrite_existing, ec);
+        std::wstring wsrc = utf8_to_wide(src_exe);
+        std::wstring wdst = utf8_to_wide(dst_exe);
+        if (!CopyFileW(wsrc.c_str(), wdst.c_str(), FALSE)) {
+            // If an existing shvungup.exe is currently running, rename it aside first (Windows permits renaming open EXEs!)
+            std::wstring wold = wdst + L".old";
+            DeleteFileW(wold.c_str());
+            MoveFileExW(wdst.c_str(), wold.c_str(), MOVEFILE_REPLACE_EXISTING);
+            CopyFileW(wsrc.c_str(), wdst.c_str(), FALSE);
+        }
     }
 
     // Create Start Menu shortcut

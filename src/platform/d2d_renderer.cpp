@@ -411,7 +411,14 @@ struct D2DRenderer::Impl {
             case ViewType::GLSurfaceView: {
                 brush->SetColor(argb_to_d2d(0xFF0F172A));
                 active_rt->FillRectangle(rc, brush);
-                draw_text("OpenGL ES Surface", rc, 15.0f, true, 0xFF38BDF8, true);
+                if (!n->image_bytes.empty()) {
+                    if (auto* bmp = decode_bitmap(n->image_path, n->image_bytes)) {
+                        float rw = rc.right - rc.left, rh = rc.bottom - rc.top;
+                        float sz = std::min({rw, rh, 96.0f});
+                        float cx = rc.left + rw * 0.5f, cy = rc.top + rh * 0.34f;
+                        active_rt->DrawBitmap(bmp, D2D1::RectF(cx - sz * 0.5f, cy - sz * 0.5f, cx + sz * 0.5f, cy + sz * 0.5f));
+                    }
+                }
                 break;
             }
             default:

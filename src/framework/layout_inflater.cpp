@@ -312,7 +312,35 @@ std::shared_ptr<ViewNode> LayoutInflater::inflate_node(const ApkPackage& apk,
             }
         } else if (a.name == "background") {
             if (a.typed_value.type == ResValue::TYPE_REFERENCE) {
-                v->bg_color = apk.resources().resolve_color(a.typed_value.data, v->bg_color);
+                uint32_t sentinel = 0x01020304u;
+                uint32_t col = apk.resources().resolve_color(a.typed_value.data, sentinel);
+                if (col != sentinel) {
+                    v->bg_color = col;
+                } else {
+                    std::string dpath = apk.resources().resolve_drawable_path(a.typed_value.data);
+                    if (dpath.ends_with(".xml")) {
+                        if (auto sxml = apk.load_xml_resource(dpath)) {
+                            std::function<void(const std::shared_ptr<XmlNode>&)> walk_shape = [&](const std::shared_ptr<XmlNode>& sn) {
+                                if (!sn) return;
+                                if (sn->tag == "solid") {
+                                    if (auto* ca = sn->find_attr("color")) {
+                                        if (ca->typed_value.type == ResValue::TYPE_REFERENCE)
+                                            v->bg_color = apk.resources().resolve_color(ca->typed_value.data, v->bg_color);
+                                        else if (ca->typed_value.type >= ResValue::TYPE_INT_COLOR_ARGB8)
+                                            v->bg_color = ca->typed_value.as_color_argb();
+                                    }
+                                } else if (sn->tag == "corners") {
+                                    if (auto* ra = sn->find_attr("radius")) {
+                                        float rad = parse_size(apk, *ra, density);
+                                        if (rad > 0.0f) v->corner_radius = rad;
+                                    }
+                                }
+                                for (const auto& ch : sn->children) walk_shape(ch);
+                            };
+                            walk_shape(sxml);
+                        }
+                    }
+                }
             } else if (a.typed_value.type >= ResValue::TYPE_INT_COLOR_ARGB8) {
                 v->bg_color = a.typed_value.as_color_argb();
             } else {
@@ -389,6 +417,14 @@ std::shared_ptr<ViewNode> LayoutInflater::inflate_node(const ApkPackage& apk,
             v->constraint_end_to_start = resolve_constraint_ref(a);
         } else if (a.name == "layout_constraintEnd_toEndOf" || a.name == "layout_constraintRight_toRightOf") {
             v->constraint_end_to_end = resolve_constraint_ref(a);
+        } else if (a.name == "layout_alignParentBottom" && a.typed_value.data != 0) {
+            v->gravity |= 0x50;
+        } else if (a.name == "layout_centerHorizontal" && a.typed_value.data != 0) {
+            v->gravity |= 0x01;
+        } else if (a.name == "layout_centerVertical" && a.typed_value.data != 0) {
+            v->gravity |= 0x10;
+        } else if (a.name == "layout_centerInParent" && a.typed_value.data != 0) {
+            v->gravity |= 0x11;
         } else if (a.name == "visibility") {
             std::string s = apk.resolve_attr_string(a);
             if (s == "gone" || a.typed_value.data == 2) v->gone = true;

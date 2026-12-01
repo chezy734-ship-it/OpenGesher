@@ -2,6 +2,8 @@
 
 #include "opengesher/common.h"
 
+#include <deque>
+
 namespace og {
 
 // Access flags (DEX specification)
@@ -101,8 +103,8 @@ public:
     const std::vector<DexClassDef>& classes() const { return classes_; }
     void ensure_class_members(const DexClassDef& cls) const;
     void ensure_method_code(const DexEncodedMethod& method) const;
-    size_t string_count() const { return strings_.size(); }
-    size_t method_count() const { return methods_.size(); }
+    size_t string_count() const { return string_ids_size_; }
+    size_t method_count() const { return method_ids_size_; }
 
 private:
     static uint32_t read_uleb128(const uint8_t*& p, const uint8_t* end);
@@ -110,12 +112,38 @@ private:
     void parse_code_item(const uint8_t* base, size_t size, uint32_t offset, DexCodeItem& out) const;
     void parse_static_values(const uint8_t* base, size_t size, uint32_t offset, const DexClassDef& cls) const;
 
+    // Auxiliary tables are parsed on demand: a 9-DEX app carries ~380k method ids, and only a
+    // small fraction is ever touched. Lazy parse keeps startup and RAM low on weak PCs.
+    const std::string& load_string(uint32_t idx) const;
+    const std::string& load_type(uint32_t idx) const;
+    const DexProtoId& load_proto(uint32_t idx) const;
+    const DexFieldId& load_field(uint32_t idx) const;
+    const DexMethodId& load_method(uint32_t idx) const;
+
     std::vector<uint8_t> raw_data_; // Kept for lazy on-demand class/code parsing
-    std::vector<std::string> strings_;
-    std::vector<std::string> types_;
-    std::vector<DexProtoId> protos_;
-    std::vector<DexFieldId> fields_;
-    std::vector<DexMethodId> methods_;
+    uint32_t string_ids_size_ = 0;
+    uint32_t string_ids_off_ = 0;
+    uint32_t type_ids_size_ = 0;
+    uint32_t type_ids_off_ = 0;
+    uint32_t proto_ids_size_ = 0;
+    uint32_t proto_ids_off_ = 0;
+    uint32_t field_ids_size_ = 0;
+    uint32_t field_ids_off_ = 0;
+    uint32_t method_ids_size_ = 0;
+    uint32_t method_ids_off_ = 0;
+    // idx -> slot in the lazy store (-1 = not parsed yet). A flat int32 table keeps the
+    // interpreter's iget/invoke path to a single indexed load, and the deque keeps parsed
+    // entries stable for the `const T&` accessors.
+    mutable std::vector<int32_t> string_slot_;
+    mutable std::vector<int32_t> type_slot_;
+    mutable std::vector<int32_t> proto_slot_;
+    mutable std::vector<int32_t> field_slot_;
+    mutable std::vector<int32_t> method_slot_;
+    mutable std::deque<std::string> string_store_;
+    mutable std::deque<std::string> type_store_;
+    mutable std::deque<DexProtoId> proto_store_;
+    mutable std::deque<DexFieldId> field_store_;
+    mutable std::deque<DexMethodId> method_store_;
     std::vector<DexClassDef> classes_;
 };
 

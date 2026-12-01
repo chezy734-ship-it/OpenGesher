@@ -289,7 +289,8 @@ void DalvikVM::throw_exception(const std::string& exc_class, const std::string& 
     if (!call_frames_.empty()) {
         std::string trace;
         size_t start = call_frames_.size() > 10 ? call_frames_.size() - 10 : 0;
-        for (size_t i = start; i < call_frames_.size(); ++i) trace += "\n    at " + call_frames_[i];
+        for (size_t i = start; i < call_frames_.size(); ++i)
+            trace += "\n    at " + *call_frames_[i].first + "->" + *call_frames_[i].second;
         OG_LOGD("DalvikVM", "Exception origin:" + trace);
     }
 }
@@ -299,7 +300,8 @@ void DalvikVM::throw_object(ObjPtr exc) {
     if (!call_frames_.empty()) {
         std::string trace;
         size_t start = call_frames_.size() > 10 ? call_frames_.size() - 10 : 0;
-        for (size_t i = start; i < call_frames_.size(); ++i) trace += "\n    at " + call_frames_[i];
+        for (size_t i = start; i < call_frames_.size(); ++i)
+            trace += "\n    at " + *call_frames_[i].first + "->" + *call_frames_[i].second;
         OG_LOGD("DalvikVM", "Exception origin:" + trace);
     }
 }
@@ -420,6 +422,50 @@ Value DalvikVM::invoke_method(const std::string& class_desc,
         m = resolve_method(class_desc, method_name, proto_desc, true);
     }
 
+    return dispatch_resolved(m, class_desc, method_name, proto_desc, args);
+}
+
+Value DalvikVM::invoke_mid(const std::string& class_desc,
+                           uint32_t method_idx,
+                           const DexMethodId& method_id,
+                           const std::vector<Value>& args,
+                           bool virtual_dispatch) {
+    if (call_depth_ > 256) {
+        throw_exception("Ljava/lang/StackOverflowError;", "Call depth exceeded");
+        return Value::null_val();
+    }
+
+    const std::string* target = &class_desc;
+    if (virtual_dispatch && !args.empty() && args[0].kind == ValKind::Object && args[0].obj) {
+        target = &args[0].obj->class_desc;
+    }
+    ensure_clinit(*target);
+
+    std::shared_ptr<VmMethod> m;
+    auto cit = classes_.find(*target);
+    if (cit != classes_.end()) {
+        auto& cache = cit->second->dispatch;
+        auto cached = cache.find(method_idx);
+        if (cached != cache.end()) {
+            m = cached->second;
+        } else {
+            m = resolve_method(*target, method_id.name, method_id.proto_desc, true);
+            cache.emplace(method_idx, m);
+        }
+    } else {
+        m = resolve_method(*target, method_id.name, method_id.proto_desc, true);
+    }
+    if (!m && *target != class_desc) {
+        m = resolve_method(class_desc, method_id.name, method_id.proto_desc, true);
+    }
+    return dispatch_resolved(m, class_desc, method_id.name, method_id.proto_desc, args);
+}
+
+Value DalvikVM::dispatch_resolved(const std::shared_ptr<VmMethod>& m,
+                                  const std::string& class_desc,
+                                  const std::string& method_name,
+                                  const std::string& proto_desc,
+                                  const std::vector<Value>& args) {
     // If method is native or missing, try external JNI / ELF native resolver
     if (m && (m->access_flags & ACC_NATIVE) && !m->native_fn && jni_resolver_) {
         Value ret;
@@ -463,7 +509,7 @@ Value DalvikVM::invoke_method(const std::string& class_desc,
 
     ++call_depth_;
     Value result = Value::null_val();
-    call_frames_.push_back(m->class_desc + "->" + m->name);
+    call_frames_.emplace_back(&m->class_desc, &m->name);
     if (m->native_fn) {
         result = m->native_fn(*this, args);
     } else if (m->dex_method && m->dex_method->has_code) {
@@ -478,13 +524,35 @@ Value DalvikVM::invoke_method(const std::string& class_desc,
 // Dalvik Register-Based Bytecode Interpreter (Full Core Opcode Set 0x00..0xE2)
 // ============================================================================
 Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Value>& args) {
+    // Timed per top-level frame only, so nested calls are not double counted.
+    struct ExecTimer {
+        DalvikVM* vm;
+        bool active;
+        std::chrono::steady_clock::time_point start;
+        ~ExecTimer() {
+            if (active) vm->exec_nanos_ += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - start).count());
+        }
+    } exec_timer{this, call_depth_ <= 1, std::chrono::steady_clock::now()};
+
     const DexFile& dex = *method.dex;
     dex.ensure_method_code(*method.dex_method);
     const DexCodeItem& code = method.dex_method->code;
     const auto& insns = code.insns;
     const size_t n = insns.size();
 
-    std::vector<Value> regs(std::max<size_t>(code.registers_size, 1), Value::from_int(0));
+    // Registers are pooled per call depth: no per-call heap allocation, and held references
+    // are released when the frame returns.
+    static thread_local std::deque<std::vector<Value>> reg_pool;
+    const size_t frame_depth = static_cast<size_t>(call_depth_);
+    if (reg_pool.size() <= frame_depth) reg_pool.resize(frame_depth + 1);
+    auto& regs = reg_pool[frame_depth];
+    regs.assign(std::max<size_t>(code.registers_size, 1), Value::from_int(0));
+    struct FrameRelease {
+        std::vector<Value>& v;
+        ~FrameRelease() { v.clear(); }
+    } frame_release{regs};
 
     // Place incoming arguments in the last `ins_size` registers (handling wide 64-bit slots!)
     int reg_idx = static_cast<int>(code.registers_size) - static_cast<int>(code.ins_size);
@@ -527,7 +595,13 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
         const auto& mid = dex.method_at(midx);
         const auto& proto = dex.proto_at(mid.proto_idx);
 
-        std::vector<Value> call_args;
+        // Reusable per-depth argument buffer: avoids a heap allocation on every invoke.
+        // deque keeps references stable when nested frames grow the pool
+        static thread_local std::deque<std::vector<Value>> arg_pool;
+        const size_t depth = static_cast<size_t>(call_depth_);
+        if (arg_pool.size() <= depth) arg_pool.resize(depth + 1);
+        auto& call_args = arg_pool[depth];
+        call_args.clear();
         size_t pos = 0;
         if (!is_static && pos < arg_regs.size()) {
             call_args.push_back(regs[arg_regs[pos++]]);
@@ -553,7 +627,8 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
                 target_cls = cit->second->super_desc;
             }
         }
-        last_result = invoke_method(target_cls, mid.name, mid.proto_desc, call_args, is_virtual);
+        last_result = invoke_mid(target_cls, midx, mid, call_args, is_virtual);
+        call_args.clear(); // release argument references back to the pool
     };
 
     size_t local_steps = 0;
@@ -680,7 +755,7 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
 
             // Type checks & allocations
             case 0x1f: { // check-cast
-                std::string target = dex.type_at(insns[pc + 1]);
+                const std::string& target = dex.type_at(insns[pc + 1]);
                 if (!regs[aa].is_null() && regs[aa].obj && !is_instance_of(regs[aa].obj->class_desc, target)) {
                     throw_exception("Ljava/lang/ClassCastException;",
                                     regs[aa].obj->class_desc + " cannot be cast to " + target);

@@ -513,8 +513,15 @@ int main(int, char**) {
         char perf_buf[128];
         std::snprintf(perf_buf, sizeof(perf_buf), "startup=%lldms | RAM=%.2fMB",
                       static_cast<long long>(elapsed_ms), current_ram_mb());
+        const uint64_t vm_ns = rt.vm().execution_nanos();
+        char vm_buf[96];
+        std::snprintf(vm_buf, sizeof(vm_buf), " | VM time=%.1fms (%.2f M insn/s)",
+                      vm_ns / 1e6,
+                      vm_ns ? (static_cast<double>(rt.vm().instructions_executed()) * 1e9 / static_cast<double>(vm_ns) / 1e6)
+                            : 0.0);
         std::cout << "Headless launch OK: " << rt.app_title()
                   << " | " << perf_buf
+                  << vm_buf
                   << " | VM instructions=" << rt.vm().instructions_executed()
                   << " | Native libs=" << rt.native_bridge().loaded_library_count() << "\n";
         if (auto root = rt.root_view()) {

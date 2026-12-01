@@ -111,6 +111,8 @@ struct VmClass {
     const DexClassDef* dex_def = nullptr;
     std::unordered_map<std::string, Value> static_fields;
     std::unordered_map<std::string, std::shared_ptr<VmMethod>> methods; // key: name + proto
+    // Interpreter fast path: resolved method per DEX method id (nullptr = known missing).
+    std::unordered_map<uint32_t, std::shared_ptr<VmMethod>> dispatch;
 };
 
 // Optional hook for external JNI / ELF native library lookup
@@ -167,6 +169,14 @@ public:
                         const std::vector<Value>& args,
                         bool virtual_dispatch = true);
 
+    // Interpreter hot path: same semantics as invoke_method, but resolution is cached per
+    // (receiver class, DEX method id) so no per-call string keys are built.
+    Value invoke_mid(const std::string& class_desc,
+                     uint32_t method_idx,
+                     const struct DexMethodId& method_id,
+                     const std::vector<Value>& args,
+                     bool virtual_dispatch = true);
+
     // Static fields
     Value get_static_field(const std::string& class_desc, const std::string& field_name);
     void set_static_field(const std::string& class_desc, const std::string& field_name, Value v);
@@ -180,6 +190,7 @@ public:
 
     // Metrics
     uint64_t instructions_executed() const { return insn_counter_; }
+    uint64_t execution_nanos() const { return exec_nanos_; }
     size_t loaded_class_count() const { return classes_.size(); }
 
     // Internal helper to count parameter slots from proto
@@ -188,6 +199,11 @@ public:
 private:
     void materialize_class(VmClass& cls);
     Value execute_dex_method(const VmMethod& method, const std::vector<Value>& args);
+    Value dispatch_resolved(const std::shared_ptr<VmMethod>& m,
+                            const std::string& class_desc,
+                            const std::string& method_name,
+                            const std::string& proto_desc,
+                            const std::vector<Value>& args);
 
     std::vector<std::shared_ptr<DexFile>> dex_files_;
     std::unordered_map<std::string, std::shared_ptr<VmClass>> classes_;
@@ -197,8 +213,11 @@ private:
     ObjPtr caught_exception_;
     JniResolverFn jni_resolver_;
     uint64_t insn_counter_ = 0;
+    uint64_t exec_nanos_ = 0; // wall time inside top-level interpreted frames
     int call_depth_ = 0;
-    std::vector<std::string> call_frames_; // diagnostic call stack ("Lcls;->method")
+    // Diagnostic call stack: pointers into VmMethod's own strings, so pushing a frame costs
+    // nothing on the hot path (the text is only built when an exception is logged).
+    std::vector<std::pair<const std::string*, const std::string*>> call_frames_;
 };
 
 // Registers java.lang.*, java.util.*, java.io.*, java.net.*, org.json.*

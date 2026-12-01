@@ -110,15 +110,22 @@ flowchart TD
 
 ## ⚡ Measured Performance
 
-All measurements below were captured on Windows x64 with the stripped `v0.2.0` release binary (**`1.86 MB`**, zero compiler warnings, **12/12** self-tests passing):
+All measurements below were captured on Windows x64 with the stripped release binary (**`3.04 MB`**, zero compiler warnings, **16/16** self-tests passing). Startup/RAM come from `--headless`, VM throughput from the built-in `VM time` metric:
 
 | APK Tested | APK Size | Startup Time | Working Set RAM | Dalvik Instructions | Result |
 |---|---:|---:|---:|---:|---|
-| `samples/ShvungUpDemo.apk` *(Dalvik + ARM64 `.so` JNI + Layout + Toast)* | 2.4 KB | **1 ms** | **9.96 MB** | 24 | ✅ Full pass (0 exceptions, live GUI: 52.6 MB) |
-| `org.billthefarmer.editor` *(Real F-Droid Android SDK Text Editor)* | 269 KB | **9 ms** | **11.87 MB** | 413 | ✅ Full pass (0 exceptions, real layout inflated) |
-| `org.billthefarmer.notes` *(Real F-Droid Markdown Notes + CommonMark + WebView)* | 242 KB | **10 ms** | **12.89 MB** | 4,165 | ✅ Full pass (0 exceptions, real layout inflated) |
-| `com.darkempire78.opencalculator` *(Real F-Droid Kotlin + AndroidX + Material3)* | 2.36 MB | **37 ms** | **21.85 MB** | 16,299 | 🟡 Full `AppCompat` + `ActivityMainBinding` + 40+ calculator buttons inflated |
-| `app.organicmaps` *(Heavy Navigation APK: 8,242 resources, 2 DEX, 4 `.so`)* | 65.6 MB | **138 ms** | **51.98 MB** | 98 | 🟠 Lazy-indexed 7,286 classes without crash; heavy native C++ map engine pending v0.3+ |
+| `samples/ShvungUpDemo.apk` *(Dalvik + ARM64 `.so` JNI + Layout + Toast)* | 2.4 KB | **2 ms** | **10.2 MB** | 24 | ✅ Full pass (0 exceptions, live GUI) |
+| `org.billthefarmer.editor` *(Real F-Droid Android SDK Text Editor)* | 269 KB | **9 ms** | **12.0 MB** | 413 | ✅ Full pass (0 exceptions, real layout inflated) |
+| `org.billthefarmer.notes` *(Real F-Droid Markdown Notes + CommonMark + WebView)* | 242 KB | **10 ms** | **13.3 MB** | 4,867 | ✅ Full pass (0 exceptions, real layout inflated) |
+| `com.darkempire78.opencalculator` *(Real F-Droid Kotlin + AndroidX + Material3)* | 2.36 MB | **33 ms** | **20.8 MB** | 28,168 | 🟡 Full `AppCompat` + `ActivityMainBinding` + 40+ calculator buttons inflated |
+| `app.organicmaps` *(Heavy Navigation APK: 8,242 resources, 2 DEX, 4 `.so`)* | 65.6 MB | **85 ms** | **35.3 MB** | 12,316 | 🟠 Lazy-indexed classes without crash; heavy native C++ map engine still pending |
+| `com.easybrain.sudoku` *(9 DEX, ~380k method ids, Firebase + AndroidX + Koin-style DI)* | 30 MB | **201 ms** | **146.7 MB** | 40,818 | 🟠 Application lifecycle + component discovery run; app's own DI graph still aborts its splash |
+
+### Footprint work (why it stays low-spec friendly)
+- **Lazy DEX tables**: string/type/proto/field/method ids are parsed on first use and cached in a flat slot table, so a 9-DEX APK no longer materialises ~380k method descriptors at startup (`Sudoku` startup **903 ms → 201 ms**, RSS **363 MB → 147 MB**).
+- **Parallel DEX load**: archives are inflated/indexed by a small worker pool (max 4 threads, single-thread path kept for 1-core machines).
+- **Zero-allocation frames**: register files and argument buffers are pooled per call depth, and the diagnostic call stack stores pointers instead of building strings on every call.
+- **Optimisation**: `-O2` with function/data sections + `--gc-sections` + stripped static link (measured ~27% faster startup than `-Os`, executable still ~3 MB). Interpreter throughput roughly **2.5–3.6 M insn/s** headless.
 
 ---
 

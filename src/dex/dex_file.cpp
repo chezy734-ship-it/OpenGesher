@@ -62,75 +62,24 @@ bool DexFile::parse(std::vector<uint8_t> data) {
     uint32_t class_defs_size = read_u32(base + 96);
     uint32_t class_defs_off  = read_u32(base + 100);
 
-    // 1. Strings
-    strings_.resize(string_ids_size);
-    for (uint32_t i = 0; i < string_ids_size; ++i) {
-        if (string_ids_off + (i + 1) * 4 > sz) break;
-        uint32_t data_off = read_u32(base + string_ids_off + i * 4);
-        if (data_off >= sz) continue;
-        const uint8_t* p = base + data_off;
-        const uint8_t* end = base + sz;
-        read_uleb128(p, end); // utf16_size
-        const uint8_t* start = p;
-        while (p < end && *p != 0) ++p;
-        strings_[i].assign(reinterpret_cast<const char*>(start), p - start);
-    }
-
-    // 2. Types
-    types_.resize(type_ids_size);
-    for (uint32_t i = 0; i < type_ids_size; ++i) {
-        if (type_ids_off + (i + 1) * 4 > sz) break;
-        uint32_t desc_idx = read_u32(base + type_ids_off + i * 4);
-        types_[i] = string_at(desc_idx);
-    }
-
-    // 3. Protos
-    protos_.resize(proto_ids_size);
-    for (uint32_t i = 0; i < proto_ids_size; ++i) {
-        if (proto_ids_off + (i + 1) * 12 > sz) break;
-        const uint8_t* pp = base + proto_ids_off + i * 12;
-        uint32_t shorty_idx = read_u32(pp + 0);
-        uint32_t ret_idx    = read_u32(pp + 4);
-        uint32_t params_off = read_u32(pp + 8);
-        DexProtoId pr;
-        pr.shorty = string_at(shorty_idx);
-        pr.return_type = type_at(ret_idx);
-        std::string desc = "(";
-        if (params_off != 0 && params_off + 4 <= sz) {
-            uint32_t pcount = read_u32(base + params_off);
-            for (uint32_t k = 0; k < pcount && params_off + 4 + (k + 1) * 2 <= sz; ++k) {
-                uint16_t tidx = read_u16(base + params_off + 4 + k * 2);
-                std::string pt = type_at(tidx);
-                pr.params.push_back(pt);
-                desc += pt;
-            }
-        }
-        desc += ")";
-        desc += pr.return_type;
-        pr.descriptor = std::move(desc);
-        protos_[i] = std::move(pr);
-    }
-
-    // 4. Fields
-    fields_.resize(field_ids_size);
-    for (uint32_t i = 0; i < field_ids_size; ++i) {
-        if (field_ids_off + (i + 1) * 8 > sz) break;
-        const uint8_t* fp = base + field_ids_off + i * 8;
-        fields_[i].class_desc = type_at(read_u16(fp + 0));
-        fields_[i].type_desc  = type_at(read_u16(fp + 2));
-        fields_[i].name       = string_at(read_u32(fp + 4));
-    }
-
-    // 5. Methods
-    methods_.resize(method_ids_size);
-    for (uint32_t i = 0; i < method_ids_size; ++i) {
-        if (method_ids_off + (i + 1) * 8 > sz) break;
-        const uint8_t* mp = base + method_ids_off + i * 8;
-        methods_[i].class_desc = type_at(read_u16(mp + 0));
-        methods_[i].proto_idx  = read_u16(mp + 2);
-        methods_[i].name       = string_at(read_u32(mp + 4));
-        methods_[i].proto_desc = proto_at(methods_[i].proto_idx).descriptor;
-    }
+    // 1..5: strings / types / protos / fields / methods are parsed lazily (see load_* below).
+    // Only the id-table locations are recorded here, so a huge multi-DEX APK does not pay for
+    // tables it never touches.
+    string_ids_size_ = string_ids_size;
+    string_ids_off_ = string_ids_off;
+    type_ids_size_ = type_ids_size;
+    type_ids_off_ = type_ids_off;
+    proto_ids_size_ = proto_ids_size;
+    proto_ids_off_ = proto_ids_off;
+    field_ids_size_ = field_ids_size;
+    field_ids_off_ = field_ids_off;
+    method_ids_size_ = method_ids_size;
+    method_ids_off_ = method_ids_off;
+    string_slot_.assign(string_ids_size, -1);
+    type_slot_.assign(type_ids_size, -1);
+    proto_slot_.assign(proto_ids_size, -1);
+    field_slot_.assign(field_ids_size, -1);
+    method_slot_.assign(method_ids_size, -1);
 
     // 6. Class definitions
     classes_.reserve(class_defs_size);
@@ -156,8 +105,8 @@ bool DexFile::parse(std::vector<uint8_t> data) {
     }
 
     OG_LOGI("DexFile", "Indexed DEX (lazy): classes=" + std::to_string(classes_.size()) +
-                       " methods=" + std::to_string(methods_.size()) +
-                       " strings=" + std::to_string(strings_.size()));
+                       " methods=" + std::to_string(method_ids_size_) +
+                       " strings=" + std::to_string(string_ids_size_));
     return true;
 }
 
@@ -325,20 +274,121 @@ void DexFile::parse_static_values(const uint8_t* base, size_t size, uint32_t off
     }
 }
 
+const std::string& DexFile::load_string(uint32_t idx) const {
+    int32_t slot = string_slot_[idx];
+    if (slot >= 0) return string_store_[static_cast<size_t>(slot)];
+    std::string value;
+    const uint8_t* base = raw_data_.data();
+    const size_t sz = raw_data_.size();
+    if (string_ids_off_ + (idx + 1) * 4 <= sz) {
+        uint32_t data_off = read_u32(base + string_ids_off_ + idx * 4);
+        if (data_off < sz) {
+            const uint8_t* p = base + data_off;
+            const uint8_t* end = base + sz;
+            read_uleb128(p, end); // utf16_size
+            const uint8_t* start = p;
+            while (p < end && *p != 0) ++p;
+            value.assign(reinterpret_cast<const char*>(start), p - start);
+        }
+    }
+    string_store_.push_back(std::move(value));
+    string_slot_[idx] = static_cast<int32_t>(string_store_.size() - 1);
+    return string_store_.back();
+}
+
+const std::string& DexFile::load_type(uint32_t idx) const {
+    int32_t slot = type_slot_[idx];
+    if (slot >= 0) return type_store_[static_cast<size_t>(slot)];
+    std::string desc;
+    const size_t sz = raw_data_.size();
+    if (type_ids_off_ + (idx + 1) * 4 <= sz) {
+        desc = string_at(read_u32(raw_data_.data() + type_ids_off_ + idx * 4));
+    }
+    type_store_.push_back(std::move(desc));
+    type_slot_[idx] = static_cast<int32_t>(type_store_.size() - 1);
+    return type_store_.back();
+}
+
+const DexProtoId& DexFile::load_proto(uint32_t idx) const {
+    int32_t slot = proto_slot_[idx];
+    if (slot >= 0) return proto_store_[static_cast<size_t>(slot)];
+    DexProtoId pr;
+    const uint8_t* base = raw_data_.data();
+    const size_t sz = raw_data_.size();
+    if (proto_ids_off_ + (idx + 1) * 12 <= sz) {
+        const uint8_t* pp = base + proto_ids_off_ + idx * 12;
+        uint32_t shorty_idx = read_u32(pp + 0);
+        uint32_t ret_idx    = read_u32(pp + 4);
+        uint32_t params_off = read_u32(pp + 8);
+        pr.shorty = string_at(shorty_idx);
+        pr.return_type = type_at(ret_idx);
+        std::string desc = "(";
+        if (params_off != 0 && params_off + 4 <= sz) {
+            uint32_t pcount = read_u32(base + params_off);
+            for (uint32_t k = 0; k < pcount && params_off + 4 + std::size_t(k + 1) * 2 <= sz; ++k) {
+                std::string pt = type_at(read_u16(base + params_off + 4 + k * 2));
+                pr.params.push_back(pt);
+                desc += pt;
+            }
+        }
+        desc += ")";
+        desc += pr.return_type;
+        pr.descriptor = std::move(desc);
+    }
+    proto_store_.push_back(std::move(pr));
+    proto_slot_[idx] = static_cast<int32_t>(proto_store_.size() - 1);
+    return proto_store_.back();
+}
+
+const DexFieldId& DexFile::load_field(uint32_t idx) const {
+    int32_t slot = field_slot_[idx];
+    if (slot >= 0) return field_store_[static_cast<size_t>(slot)];
+    DexFieldId f;
+    const uint8_t* base = raw_data_.data();
+    const size_t sz = raw_data_.size();
+    if (field_ids_off_ + (idx + 1) * 8 <= sz) {
+        const uint8_t* fp = base + field_ids_off_ + idx * 8;
+        f.class_desc = type_at(read_u16(fp + 0));
+        f.type_desc  = type_at(read_u16(fp + 2));
+        f.name       = string_at(read_u32(fp + 4));
+    }
+    field_store_.push_back(std::move(f));
+    field_slot_[idx] = static_cast<int32_t>(field_store_.size() - 1);
+    return field_store_.back();
+}
+
+const DexMethodId& DexFile::load_method(uint32_t idx) const {
+    int32_t slot = method_slot_[idx];
+    if (slot >= 0) return method_store_[static_cast<size_t>(slot)];
+    DexMethodId m;
+    const uint8_t* base = raw_data_.data();
+    const size_t sz = raw_data_.size();
+    if (method_ids_off_ + (idx + 1) * 8 <= sz) {
+        const uint8_t* mp = base + method_ids_off_ + idx * 8;
+        m.class_desc = type_at(read_u16(mp + 0));
+        m.proto_idx  = read_u16(mp + 2);
+        m.name       = string_at(read_u32(mp + 4));
+        m.proto_desc = proto_at(m.proto_idx).descriptor;
+    }
+    method_store_.push_back(std::move(m));
+    method_slot_[idx] = static_cast<int32_t>(method_store_.size() - 1);
+    return method_store_.back();
+}
+
 const std::string& DexFile::string_at(uint32_t idx) const {
-    return idx < strings_.size() ? strings_[idx] : EMPTY_STR;
+    return idx < string_ids_size_ ? load_string(idx) : EMPTY_STR;
 }
 const std::string& DexFile::type_at(uint32_t idx) const {
-    return idx < types_.size() ? types_[idx] : EMPTY_STR;
+    return idx < type_ids_size_ ? load_type(idx) : EMPTY_STR;
 }
 const DexProtoId& DexFile::proto_at(uint32_t idx) const {
-    return idx < protos_.size() ? protos_[idx] : EMPTY_PROTO;
+    return idx < proto_ids_size_ ? load_proto(idx) : EMPTY_PROTO;
 }
 const DexFieldId& DexFile::field_at(uint32_t idx) const {
-    return idx < fields_.size() ? fields_[idx] : EMPTY_FIELD;
+    return idx < field_ids_size_ ? load_field(idx) : EMPTY_FIELD;
 }
 const DexMethodId& DexFile::method_at(uint32_t idx) const {
-    return idx < methods_.size() ? methods_[idx] : EMPTY_METHOD;
+    return idx < method_ids_size_ ? load_method(idx) : EMPTY_METHOD;
 }
 
 } // namespace og

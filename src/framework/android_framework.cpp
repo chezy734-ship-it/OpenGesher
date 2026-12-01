@@ -2,6 +2,8 @@
 #include "opengesher/native_bridge.h"
 #include "opengesher/platform.h"
 
+#include <thread>
+
 namespace og {
 
 AndroidRuntime::AndroidRuntime()
@@ -19,17 +21,39 @@ AndroidRuntime::~AndroidRuntime() {
 bool AndroidRuntime::load_apk(const std::string& apk_path) {
     if (!apk_.load(apk_path)) return false;
 
-    // Load all DEX files (multi-dex support)
+    // Load all DEX files (multi-dex support). Decompression + indexing is CPU-bound and each
+    // archive is independent, so a small worker pool keeps startup fast even on 2-4 core PCs.
     auto dex_list = apk_.dex_entries();
     OG_LOGI("AndroidRuntime", "Loading " + std::to_string(dex_list.size()) + " DEX file(s)");
-    for (const auto& name : dex_list) {
+    auto load_one = [this](const std::string& name) -> std::shared_ptr<DexFile> {
         std::vector<uint8_t> bytes;
-        if (apk_.read_file(name, bytes)) {
-            auto dex = std::make_shared<DexFile>();
-            if (dex->parse(std::move(bytes))) {
-                vm_.load_dex(dex);
-            }
+        if (!apk_.read_file(name, bytes)) return nullptr;
+        auto dex = std::make_shared<DexFile>();
+        if (!dex->parse(std::move(bytes))) return nullptr;
+        return dex;
+    };
+    std::vector<std::shared_ptr<DexFile>> parsed(dex_list.size());
+    unsigned cores = std::thread::hardware_concurrency();
+    size_t workers = std::min<size_t>(4, cores == 0 ? 1 : cores);
+    if (workers > 1 && dex_list.size() > 1) {
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> pool;
+        pool.reserve(workers);
+        for (size_t w = 0; w < workers; ++w) {
+            pool.emplace_back([&]() {
+                for (;;) {
+                    size_t i = next.fetch_add(1);
+                    if (i >= dex_list.size()) break;
+                    parsed[i] = load_one(dex_list[i]);
+                }
+            });
         }
+        for (auto& t : pool) t.join();
+    } else {
+        for (size_t i = 0; i < dex_list.size(); ++i) parsed[i] = load_one(dex_list[i]);
+    }
+    for (auto& dex : parsed) {
+        if (dex) vm_.load_dex(dex);
     }
 
     // Wire native JNI/ELF bridge to this APK + VM

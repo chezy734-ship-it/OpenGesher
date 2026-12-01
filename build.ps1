@@ -37,7 +37,9 @@ $Sources = @(
     "src/platform/launcher_dashboard.cpp"
 )
 
-$OptFlag = if ($Debug) { @("-g", "-O0") } else { @("-Os", "-ffunction-sections", "-fdata-sections") }
+# -O2 for execution speed (measured ~27% faster startup than -Os). Footprint stays small thanks
+# to -ffunction-sections/-fdata-sections + --gc-sections + a stripped static link.
+$OptFlag = if ($Debug) { @("-g", "-O0") } else { @("-O2", "-ffunction-sections", "-fdata-sections") }
 $CommonFlags = @(
     "-std=c++20",
     "-I$Root/include",

@@ -899,6 +899,28 @@ void AndroidRuntime::register_android_framework() {
         [this](DalvikVM& v, const std::vector<Value>&) {
             return Value::from_obj(v.new_string(apk_.manifest().package_name));
         });
+    // ApplicationInfo is consumed by MultiDex, WorkManager, Firebase and most Application subclasses.
+    auto make_application_info = [this](DalvikVM& v) -> ObjPtr {
+        const auto& man = apk_.manifest();
+        auto ai = v.new_object("Landroid/content/pm/ApplicationInfo;");
+        ai->set_field("packageName", Value::from_obj(v.new_string(man.package_name)));
+        ai->set_field("name", Value::from_obj(v.new_string(man.app_label)));
+        ai->set_field("className", Value::from_obj(v.new_string(man.application_class)));
+        ai->set_field("processName", Value::from_obj(v.new_string(man.package_name)));
+        ai->set_field("targetSdkVersion", Value::from_int(man.target_sdk));
+        ai->set_field("minSdkVersion", Value::from_int(man.min_sdk));
+        ai->set_field("flags", Value::from_int(0));
+        ai->set_field("uid", Value::from_int(10000));
+        ai->set_field("sourceDir", Value::from_obj(v.new_string(apk_.path())));
+        ai->set_field("publicSourceDir", Value::from_obj(v.new_string(apk_.path())));
+        ai->set_field("dataDir", Value::from_obj(v.new_string(HardwareBridge::get_app_data_dir(man.package_name))));
+        ai->set_field("nativeLibraryDir", Value::from_obj(v.new_string(HardwareBridge::get_app_data_dir(man.package_name) + "/lib")));
+        return ai;
+    };
+    vm_.register_native("Landroid/content/Context;", "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;",
+        [make_application_info](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(make_application_info(v));
+        });
     vm_.register_native("Landroid/content/Context;", "getString", "(I)Ljava/lang/String;",
         [this](DalvikVM& v, const std::vector<Value>& a) {
             uint32_t id = static_cast<uint32_t>(a[1].as_int());
@@ -1305,6 +1327,72 @@ void AndroidRuntime::register_android_framework() {
                 auto n = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
                 return Value::from_int(n->gone ? 8 : (n->visible ? 0 : 4));
             }
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/view/View;", "getPaddingLeft", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer)
+                return Value::from_int(static_cast<int32_t>(std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->pad_l));
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/view/View;", "getPaddingTop", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer)
+                return Value::from_int(static_cast<int32_t>(std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->pad_t));
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/view/View;", "getPaddingRight", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer)
+                return Value::from_int(static_cast<int32_t>(std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->pad_r));
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/view/View;", "getPaddingBottom", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer)
+                return Value::from_int(static_cast<int32_t>(std::static_pointer_cast<ViewNode>(a[0].obj->native_peer)->pad_b));
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/graphics/Rect;", "set", "(IIII)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 5 && a[0].obj) {
+                a[0].obj->set_field("left", a[1]);
+                a[0].obj->set_field("top", a[2]);
+                a[0].obj->set_field("right", a[3]);
+                a[0].obj->set_field("bottom", a[4]);
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/graphics/Rect;", "set", "(Landroid/graphics/Rect;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].obj) {
+                a[0].obj->set_field("left", a[1].obj->get_field("left"));
+                a[0].obj->set_field("top", a[1].obj->get_field("top"));
+                a[0].obj->set_field("right", a[1].obj->get_field("right"));
+                a[0].obj->set_field("bottom", a[1].obj->get_field("bottom"));
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/graphics/Rect;", "setEmpty", "()V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj) {
+                a[0].obj->set_field("left", Value::from_int(0));
+                a[0].obj->set_field("top", Value::from_int(0));
+                a[0].obj->set_field("right", Value::from_int(0));
+                a[0].obj->set_field("bottom", Value::from_int(0));
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/graphics/Rect;", "width", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj)
+                return Value::from_int(a[0].obj->get_field("right").as_int() - a[0].obj->get_field("left").as_int());
+            return Value::from_int(0);
+        });
+    vm_.register_native("Landroid/graphics/Rect;", "height", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj)
+                return Value::from_int(a[0].obj->get_field("bottom").as_int() - a[0].obj->get_field("top").as_int());
             return Value::from_int(0);
         });
     vm_.register_native("Landroid/view/View;", "getParent", "()Landroid/view/ViewParent;",
@@ -2203,11 +2291,24 @@ void AndroidRuntime::register_android_framework() {
             return Value::from_obj(ai);
         });
     vm_.register_native("Landroid/content/pm/PackageManager;", "getApplicationInfo", "",
+        [make_application_info](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(make_application_info(v));
+        });
+    vm_.register_native("Landroid/content/pm/PackageManager;", "getLaunchIntentForPackage",
+        "(Ljava/lang/String;)Landroid/content/Intent;",
         [this](DalvikVM& v, const std::vector<Value>&) {
-            auto ai = v.new_object("Landroid/content/pm/ApplicationInfo;");
-            ai->set_field("packageName", Value::from_obj(v.new_string(apk_.manifest().package_name)));
-            ai->set_field("targetSdkVersion", Value::from_int(apk_.manifest().target_sdk));
-            return Value::from_obj(ai);
+            auto in = v.new_object("Landroid/content/Intent;");
+            in->set_field("action", Value::from_obj(v.new_string("android.intent.action.MAIN")));
+            in->set_field("package", Value::from_obj(v.new_string(apk_.manifest().package_name)));
+            in->set_field("targetDesc", Value::from_obj(v.new_string(
+                DalvikVM::java_name_to_desc(apk_.manifest().launcher_activity))));
+            return Value::from_obj(in);
+        });
+    vm_.register_native("Landroid/content/pm/PackageManager;", "resolveActivity", "",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto ri = v.new_object("Landroid/content/pm/ResolveInfo;");
+            ri->set_field("activityInfo", Value::from_obj(v.new_object("Landroid/content/pm/ActivityInfo;")));
+            return Value::from_obj(ri);
         });
     vm_.register_native("Landroid/app/Activity;", "getLayoutInflater", "()Landroid/view/LayoutInflater;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/view/LayoutInflater;")); });
@@ -2221,6 +2322,57 @@ void AndroidRuntime::register_android_framework() {
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/view/Window;")); });
     vm_.register_native("Landroid/app/Activity;", "getActionBar", "()Landroid/app/ActionBar;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/app/ActionBar;")); });
+    vm_.register_native("Landroid/app/Activity;", "getTitle", "()Ljava/lang/CharSequence;",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj) {
+                auto t = a[0].obj->get_field("__title");
+                if (t.obj) return t;
+            }
+            return Value::from_obj(v.new_string(apk_.manifest().app_label));
+        });
+    // android.os.Process: every app that self-checks its launcher also reads its pid
+    vm_.register_native("Landroid/os/Process;", "myPid", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(10000); });
+    vm_.register_native("Landroid/os/Process;", "myTid", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(10000); });
+    vm_.register_native("Landroid/os/Process;", "myUid", "()I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(10000); });
+    vm_.register_native("Landroid/os/Process;", "killProcess", "(I)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/os/Process;", "getElapsedCpuTime", "()J",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_long(1); });
+    vm_.register_native("Landroid/app/Application;", "getProcessName", "()Ljava/lang/String;",
+        [this](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_string(apk_.manifest().package_name));
+        });
+    vm_.register_native("Landroid/app/Application;", "registerActivityLifecycleCallbacks", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->array_elems.push_back(a[1]);
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/app/Application;", "unregisterActivityLifecycleCallbacks", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/app/Application;", "registerComponentCallbacks", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/os/UserManager;", "isUserUnlocked", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm_.register_native("Landroid/os/Trace;", "beginSection", "(Ljava/lang/String;)V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/os/Trace;", "endSection", "()V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/content/Context;", "getSystemService", "(Ljava/lang/Class;)Ljava/lang/Object;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            std::string cls = "Ljava/lang/Object;";
+            if (a.size() >= 2 && a[1].obj && !a[1].obj->str_val.empty()) {
+                const std::string& s = a[1].obj->str_val;
+                cls = (s[0] == 'L' && s.back() == ';') ? s : DalvikVM::java_name_to_desc(s);
+            }
+            return Value::from_obj(v.new_object(cls));
+        });
+    vm_.register_native("Landroid/content/res/Resources;", "getResourcePackageName", "(I)Ljava/lang/String;",
+        [this](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_string(apk_.manifest().package_name));
+        });
     vm_.register_native("Landroid/app/Activity;", "getWindowManager", "()Landroid/view/WindowManager;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/view/WindowManager;")); });
     vm_.register_native("Landroid/app/Activity;", "getPreferences", "(I)Landroid/content/SharedPreferences;",
@@ -2309,6 +2461,167 @@ void AndroidRuntime::register_android_framework() {
         });
     vm_.register_native("Landroid/view/Window;", "getAttributes", "()Landroid/view/WindowManager$LayoutParams;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/view/WindowManager$LayoutParams;")); });
+    vm_.register_native("Landroid/content/Intent;", "setFlags", "(I)Landroid/content/Intent;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("flags", a[1]);
+            return a.empty() ? Value::null_val() : a[0];
+        });
+    vm_.register_native("Landroid/content/Intent;", "addFlags", "(I)Landroid/content/Intent;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                int32_t f = a[0].obj->get_field("flags").as_int() | a[1].as_int();
+                a[0].obj->set_field("flags", Value::from_int(f));
+            }
+            return a.empty() ? Value::null_val() : a[0];
+        });
+    vm_.register_native("Landroid/content/Intent;", "getFlags", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return a.empty() || !a[0].obj ? Value::from_int(0) : a[0].obj->get_field("flags");
+        });
+    vm_.register_native("Landroid/content/Intent;", "getData", "()Landroid/net/Uri;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return a.empty() || !a[0].obj ? Value::null_val() : a[0].obj->get_field("data");
+        });
+    vm_.register_native("Landroid/content/Intent;", "getPackage", "()Ljava/lang/String;",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj) {
+                auto p = a[0].obj->get_field("package");
+                if (p.obj) return p;
+            }
+            return Value::from_obj(v.new_string(apk_.manifest().package_name));
+        });
+    vm_.register_native("Landroid/content/Intent;", "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("package", a[1]);
+            return a.empty() ? Value::null_val() : a[0];
+        });
+    vm_.register_native("Landroid/content/Intent;", "getComponent", "()Landroid/content/ComponentName;",
+        [this](DalvikVM& v, const std::vector<Value>&) {
+            auto cn = v.new_object("Landroid/content/ComponentName;");
+            cn->set_field("mPackage", Value::from_obj(v.new_string(apk_.manifest().package_name)));
+            cn->set_field("mClass", Value::from_obj(v.new_string(apk_.manifest().launcher_activity)));
+            return Value::from_obj(cn);
+        });
+    // ComponentName: Firebase component discovery and most Intent plumbing build one.
+    vm_.register_native("Landroid/content/ComponentName;", "<init>", "",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() < 3 || !a[0].obj) return Value::null_val();
+            if (a.size() >= 4 && a[1].obj && a[2].obj && a[1].obj->class_desc == "Landroid/content/Context;") {
+                auto pkg = a[1].obj->get_field("__package");
+                a[0].obj->set_field("mPackage", pkg.obj ? pkg : Value::from_obj(v.new_string(apk_.manifest().package_name)));
+                a[0].obj->set_field("mClass", Value::from_obj(v.new_string(DalvikVM::desc_to_java_name(a[2].obj->str_val))));
+            } else {
+                a[0].obj->set_field("mPackage", a[1]);
+                a[0].obj->set_field("mClass", a[2]);
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/content/ComponentName;", "getPackageName", "()Ljava/lang/String;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return a.empty() || !a[0].obj ? Value::null_val() : a[0].obj->get_field("mPackage");
+        });
+    vm_.register_native("Landroid/content/ComponentName;", "getClassName", "()Ljava/lang/String;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return a.empty() || !a[0].obj ? Value::null_val() : a[0].obj->get_field("mClass");
+        });
+    vm_.register_native("Landroid/content/ComponentName;", "flattenToString", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            std::string pkg = a.empty() || !a[0].obj ? "" : v.get_string(a[0].obj->get_field("mPackage").obj);
+            std::string cls = a.empty() || !a[0].obj ? "" : v.get_string(a[0].obj->get_field("mClass").obj);
+            return Value::from_obj(v.new_string(pkg + "/" + cls));
+        });
+    vm_.register_native("Landroid/content/ComponentName;", "toShortString", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            std::string cls = a.empty() || !a[0].obj ? "" : v.get_string(a[0].obj->get_field("mClass").obj);
+            return Value::from_obj(v.new_string(cls));
+        });
+    vm_.register_native("Landroid/os/Bundle;", "keySet", "()Ljava/util/Set;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto set = v.new_object("Ljava/util/HashSet;");
+            if (!a.empty() && a[0].obj)
+                for (const auto& entry : a[0].obj->fields)
+                    set->array_elems.push_back(Value::from_obj(v.new_string(entry.first)));
+            return Value::from_obj(set);
+        });
+    // PackageManager.getServiceInfo: Firebase/Koin discover components from <service> meta-data.
+    vm_.register_native("Landroid/content/pm/PackageManager;", "getServiceInfo", "",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            std::string want;
+            if (a.size() >= 2 && a[1].obj) {
+                auto cls = a[1].obj->get_field("mClass");
+                if (cls.obj) want = v.get_string(cls.obj);
+            }
+            if (!want.empty() && want[0] == 'L' && want.back() == ';') want = DalvikVM::desc_to_java_name(want);
+            auto manifest = apk_.manifest_xml();
+            if (!manifest || manifest->children.empty()) return Value::null_val();
+            std::shared_ptr<XmlNode> application;
+            for (const auto& c : manifest->children)
+                if (c->tag == "application") { application = c; break; }
+            if (!application) return Value::null_val();
+            const std::string& pkg = apk_.manifest().package_name;
+            auto full_name = [&pkg](const std::string& n) {
+                if (!n.empty() && n[0] == '.') return pkg + n;
+                if (n.find('.') == std::string::npos) return pkg + "." + n;
+                return n;
+            };
+            std::shared_ptr<XmlNode> service;
+            for (const auto& c : application->children) {
+                if (c->tag != "service") continue;
+                if (want.empty() || full_name(c->attr_string("name")) == want) { service = c; break; }
+            }
+            if (!service && !want.empty()) {
+                // Fall back to any declared service that publishes component registrars.
+                for (const auto& c : application->children) {
+                    if (c->tag != "service") continue;
+                    for (const auto& m : c->children) {
+                        if (m->tag != "meta-data") continue;
+                        if (m->attr_string("name").rfind("com.google.firebase.components:", 0) == 0) { service = c; break; }
+                    }
+                    if (service) break;
+                }
+            }
+            if (!service) return Value::null_val();
+            auto si = v.new_object("Landroid/content/pm/ServiceInfo;");
+            si->set_field("name", Value::from_obj(v.new_string(full_name(service->attr_string("name")))));
+            si->set_field("packageName", Value::from_obj(v.new_string(pkg)));
+            si->set_field("enabled", Value::from_int(1));
+            si->set_field("exported", Value::from_int(1));
+            si->set_field("processName", Value::from_obj(v.new_string(pkg)));
+            auto md = v.new_object("Landroid/os/Bundle;");
+            for (const auto& c : service->children) {
+                if (c->tag != "meta-data") continue;
+                std::string key = c->attr_string("name");
+                if (key.empty()) continue;
+                std::string val = c->attr_string("value");
+                if (val.empty()) {
+                    uint32_t res_id = 0;
+                    if (auto* r = c->find_attr("resource")) res_id = r->typed_value.data;
+                    if (res_id) val = apk_.resources().resolve_string(res_id, "");
+                }
+                md->set_field(key, Value::from_obj(v.new_string(val)));
+            }
+            si->set_field("metaData", Value::from_obj(md));
+            return Value::from_obj(si);
+        });
+    vm_.register_native("Landroid/content/pm/PackageManager;", "getPackageInfo", "",
+        [this, make_application_info](DalvikVM& v, const std::vector<Value>&) {
+            const auto& man = apk_.manifest();
+            auto pi = v.new_object("Landroid/content/pm/PackageInfo;");
+            pi->set_field("packageName", Value::from_obj(v.new_string(man.package_name)));
+            pi->set_field("versionName", Value::from_obj(v.new_string(man.version_name)));
+            pi->set_field("versionCode", Value::from_int(man.version_code));
+            pi->set_field("versionCodeMajor", Value::from_int(0));
+            pi->set_field("firstInstallTime", Value::from_long(1600000000000LL));
+            pi->set_field("lastUpdateTime", Value::from_long(1600000000000LL));
+            pi->set_field("applicationInfo", Value::from_obj(make_application_info(v)));
+            auto perms = v.new_array("[Ljava/lang/String;", man.permissions.size());
+            for (size_t i = 0; i < man.permissions.size(); ++i)
+                perms->array_elems[i] = Value::from_obj(v.new_string(man.permissions[i]));
+            pi->set_field("requestedPermissions", Value::from_obj(perms));
+            return Value::from_obj(pi);
+        });
+    vm_.register_native("Landroid/content/pm/PackageManager;", "getInstallerPackageName", "(Ljava/lang/String;)Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_string("com.android.vending")); });
     vm_.register_native("Landroid/content/Intent;", "getAction", "()Ljava/lang/String;",
         [](DalvikVM&, const std::vector<Value>& a) {
             return (!a.empty() && a[0].obj) ? a[0].obj->get_field("action") : Value::null_val();
@@ -2703,6 +3016,8 @@ void AndroidRuntime::register_android_framework() {
     auto start_activity_fn = [this](DalvikVM& v, const std::vector<Value>& a) -> Value {
         if (a.size() >= 2 && a[1].obj) {
             std::string tdesc = v.get_string(a[1].obj->get_field("targetDesc").obj);
+            // Guard against an activity relaunching itself in a loop (e.g. a splash retry).
+            if (!tdesc.empty() && current_activity_ && current_activity_->class_desc == tdesc) return Value::null_val();
             if (!tdesc.empty() && v.has_class(tdesc)) {
                 auto prev_root = root_view_;
                 auto prev_act = current_activity_;

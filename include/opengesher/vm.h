@@ -198,6 +198,7 @@ private:
     JniResolverFn jni_resolver_;
     uint64_t insn_counter_ = 0;
     int call_depth_ = 0;
+    std::vector<std::string> call_frames_; // diagnostic call stack ("Lcls;->method")
 };
 
 // Registers java.lang.*, java.util.*, java.io.*, java.net.*, org.json.*

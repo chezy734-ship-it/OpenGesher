@@ -286,10 +286,22 @@ void DalvikVM::throw_exception(const std::string& exc_class, const std::string& 
     o->set_field("detailMessage", Value::from_obj(new_string(message)));
     o->str_val = exc_class + ": " + message;
     pending_exception_ = o;
+    if (!call_frames_.empty()) {
+        std::string trace;
+        size_t start = call_frames_.size() > 10 ? call_frames_.size() - 10 : 0;
+        for (size_t i = start; i < call_frames_.size(); ++i) trace += "\n    at " + call_frames_[i];
+        OG_LOGD("DalvikVM", "Exception origin:" + trace);
+    }
 }
 
 void DalvikVM::throw_object(ObjPtr exc) {
     pending_exception_ = std::move(exc);
+    if (!call_frames_.empty()) {
+        std::string trace;
+        size_t start = call_frames_.size() > 10 ? call_frames_.size() - 10 : 0;
+        for (size_t i = start; i < call_frames_.size(); ++i) trace += "\n    at " + call_frames_[i];
+        OG_LOGD("DalvikVM", "Exception origin:" + trace);
+    }
 }
 
 int DalvikVM::count_proto_args(const std::string& proto_desc, bool is_static) {
@@ -323,53 +335,66 @@ std::shared_ptr<VmMethod> DalvikVM::resolve_method(const std::string& class_desc
                                                    const std::string& name,
                                                    const std::string& proto,
                                                    bool walk_super) {
-    std::string cur = class_desc;
-    for (int depth = 0; depth < 32 && !cur.empty(); ++depth) {
-        auto cit = classes_.find(cur);
-        if (cit != classes_.end()) {
-            materialize_class(*cit->second);
-            // Allow wildcard native overrides for Java/Android framework shims (handles R8-obfuscated signatures)
-            if (cur.rfind("Landroid", 0) == 0 || cur.rfind("Ljava/", 0) == 0) {
-                auto wit = wildcard_natives_.find(cur + "::" + name);
-                if (wit != wildcard_natives_.end()) {
-                    auto wm = std::make_shared<VmMethod>();
-                    wm->class_desc = cur;
-                    wm->name = name;
-                    wm->proto_desc = proto;
-                    wm->access_flags = ACC_NATIVE;
-                    wm->native_fn = wit->second;
-                    return wm;
-                }
+    // Look one exact class up (materializing it if it came from DEX).
+    auto lookup_class = [&](const std::string& cls) -> std::shared_ptr<VmMethod> {
+        auto cit = classes_.find(cls);
+        if (cit != classes_.end()) materialize_class(*cit->second);
+        // Allow wildcard native overrides for Java/Android framework shims (handles R8-obfuscated signatures)
+        if (cls.rfind("Landroid", 0) == 0 || cls.rfind("Ljava/", 0) == 0) {
+            auto wit = wildcard_natives_.find(cls + "::" + name);
+            if (wit != wildcard_natives_.end()) {
+                auto wm = std::make_shared<VmMethod>();
+                wm->class_desc = cls;
+                wm->name = name;
+                wm->proto_desc = proto;
+                wm->access_flags = ACC_NATIVE;
+                wm->native_fn = wit->second;
+                return wm;
             }
+        }
+        if (cit != classes_.end()) {
             auto mit = cit->second->methods.find(name + proto);
             if (mit != cit->second->methods.end()) return mit->second;
-            // Wildcard native check on this exact class
-            auto wit = wildcard_natives_.find(cur + "::" + name);
-            if (wit != wildcard_natives_.end()) {
-                auto wm = std::make_shared<VmMethod>();
-                wm->class_desc = cur;
-                wm->name = name;
-                wm->proto_desc = proto;
-                wm->access_flags = ACC_NATIVE;
-                wm->native_fn = wit->second;
-                return wm;
-            }
-            if (!walk_super) break;
-            cur = cit->second->super_desc;
-        } else {
-            // Check wildcard native even if class wasn't explicitly registered
-            auto wit = wildcard_natives_.find(cur + "::" + name);
-            if (wit != wildcard_natives_.end()) {
-                auto wm = std::make_shared<VmMethod>();
-                wm->class_desc = cur;
-                wm->name = name;
-                wm->proto_desc = proto;
-                wm->access_flags = ACC_NATIVE;
-                wm->native_fn = wit->second;
-                return wm;
+        }
+        auto wit = wildcard_natives_.find(cls + "::" + name);
+        if (wit != wildcard_natives_.end()) {
+            auto wm = std::make_shared<VmMethod>();
+            wm->class_desc = cls;
+            wm->name = name;
+            wm->proto_desc = proto;
+            wm->access_flags = ACC_NATIVE;
+            wm->native_fn = wit->second;
+            return wm;
+        }
+        return nullptr;
+    };
+
+    // R8/D8 core-library desugaring (minSdk < 24/26) rewrites java.util.* / java.time.* / java.util.function.*
+    // references to the j$. package. The shims are registered under the real java.* names, so map back.
+    auto desugared_alias = [](const std::string& cls) -> std::string {
+        if (cls.rfind("Lj$/", 0) == 0) return "Ljava/" + cls.substr(4);
+        return std::string();
+    };
+
+    std::string cur = class_desc;
+    for (int depth = 0; depth < 32 && !cur.empty(); ++depth) {
+        if (auto m = lookup_class(cur)) return m;
+        if (auto alias = desugared_alias(cur); !alias.empty()) {
+            if (auto m = lookup_class(alias)) return m;
+        }
+
+        auto cit = classes_.find(cur);
+        if (cit == classes_.end()) {
+            auto alias = desugared_alias(cur);
+            auto ait = alias.empty() ? classes_.end() : classes_.find(alias);
+            if (ait != classes_.end() && walk_super) {
+                cur = ait->second->super_desc;
+                continue;
             }
             break;
         }
+        if (!walk_super) break;
+        cur = cit->second->super_desc;
     }
     return nullptr;
 }
@@ -438,11 +463,13 @@ Value DalvikVM::invoke_method(const std::string& class_desc,
 
     ++call_depth_;
     Value result = Value::null_val();
+    call_frames_.push_back(m->class_desc + "->" + m->name);
     if (m->native_fn) {
         result = m->native_fn(*this, args);
     } else if (m->dex_method && m->dex_method->has_code) {
         result = execute_dex_method(*m, args);
     }
+    call_frames_.pop_back();
     --call_depth_;
     return result;
 }

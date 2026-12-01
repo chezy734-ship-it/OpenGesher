@@ -296,7 +296,16 @@ std::shared_ptr<ViewNode> LayoutInflater::inflate_node(const ApkPackage& apk,
                                                                       : std::strtof(a.raw_value.c_str(), nullptr);
         } else if (a.name == "orientation") {
             std::string s = apk.resolve_attr_string(a);
-            v->orientation = (s == "horizontal" || a.typed_value.data == 0) ? Orientation::Horizontal : Orientation::Vertical;
+            // Resolve by name first (string-valued attributes carry data == 0 and must not be
+            // mistaken for an enum). Then fall back to the compiled enum values:
+            //   LinearLayout/other views: 1 = horizontal, 2 = vertical
+            //   androidx ConstraintLayout Guideline: 0 = horizontal, 1 = vertical
+            if (s == "horizontal") v->orientation = Orientation::Horizontal;
+            else if (s == "vertical") v->orientation = Orientation::Vertical;
+            else if (a.typed_value.data == 2) v->orientation = Orientation::Vertical;
+            else if (a.typed_value.data == 1) v->orientation = Orientation::Horizontal;
+            else if (a.typed_value.data == 0 && v->is_guideline)
+                v->orientation = Orientation::Horizontal;
         } else if (a.name == "gravity") {
             std::string s = apk.resolve_attr_string(a);
             if (s.find("center") != std::string::npos) v->gravity |= 0x11;

@@ -79,7 +79,7 @@ $Libs = @(
     "-lole32", "-loleaut32", "-luuid", "-lshell32", "-lshlwapi",
     "-lcomctl32", "-lcomdlg32", "-lgdi32", "-luser32", "-ladvapi32",
     "-lmfplat", "-lmf", "-lmfreadwrite", "-lmfuuid", "-lbthprops", "-lwlanapi", "-liphlpapi", "-lws2_32", "-lwinmm", "-lpsapi",
-    "-static-libgcc", "-static-libstdc++"
+    "-mwindows", "-static-libgcc", "-static-libstdc++"
 )
 if (-not $Debug) { $Libs += @("-Wl,--gc-sections", "-s") }
 & g++ @ObjFiles -o $OutExe @Libs

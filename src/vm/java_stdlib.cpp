@@ -624,7 +624,12 @@ void register_java_stdlib(DalvikVM& vm) {
     // Collections: ArrayList, HashMap, WeakHashMap, CopyOnWrite*, Collections, Arrays, Objects
     // ========================================================================
     vm.register_native("Ljava/util/ArrayList;", "<init>", "",
-        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[1].kind == ValKind::Object && a[1].obj) {
+                a[0].obj->array_elems = a[1].obj->array_elems;
+            }
+            return Value::null_val();
+        });
     vm.register_native("Ljava/util/ArrayList;", "add", "",
         [](DalvikVM&, const std::vector<Value>& a) {
             if (a.size() == 2 && a[0].obj) a[0].obj->array_elems.push_back(a[1]);
@@ -1205,6 +1210,102 @@ void register_java_stdlib(DalvikVM& vm) {
         [](DalvikVM& v, const std::vector<Value>& a) {
             std::error_code ec;
             return Value::from_bool(std::filesystem::create_directories(fs_path(v.get_string(a[0].obj)), ec));
+        });
+
+    // ========================================================================
+    // Collection interfaces, String.matches, Locale.forLanguageTag, AtomicReference
+    // ========================================================================
+    auto make_iter = [](DalvikVM& v, const std::vector<Value>& a) {
+        auto it = v.new_object("Ljava/util/Iterator;");
+        if (!a.empty() && a[0].obj) it->array_elems = a[0].obj->array_elems;
+        it->set_field("idx", Value::from_int(0));
+        return Value::from_obj(it);
+    };
+    vm.register_native("Ljava/lang/Iterable;", "iterator", "()Ljava/util/Iterator;", make_iter);
+    vm.register_native("Ljava/util/Collection;", "iterator", "()Ljava/util/Iterator;", make_iter);
+    vm.register_native("Ljava/util/List;", "iterator", "()Ljava/util/Iterator;", make_iter);
+    vm.register_native("Ljava/util/Set;", "iterator", "()Ljava/util/Iterator;", make_iter);
+    vm.register_native("Ljava/util/HashSet;", "iterator", "()Ljava/util/Iterator;", make_iter);
+
+    auto add_all_fn = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() >= 2 && a[0].obj && a[1].obj) {
+            for (const auto& e : a[1].obj->array_elems) a[0].obj->array_elems.push_back(e);
+            return Value::from_bool(!a[1].obj->array_elems.empty());
+        }
+        return Value::from_bool(false);
+    };
+    vm.register_native("Ljava/util/ArrayList;", "addAll", "", add_all_fn);
+    vm.register_native("Ljava/util/List;", "addAll", "", add_all_fn);
+    vm.register_native("Ljava/util/Collection;", "addAll", "", add_all_fn);
+    vm.register_native("Ljava/util/Collection;", "removeAll", "(Ljava/util/Collection;)Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
+    vm.register_native("Ljava/util/Collections;", "reverse", "(Ljava/util/List;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj) std::reverse(a[0].obj->array_elems.begin(), a[0].obj->array_elems.end());
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/Collections;", "emptyList", "()Ljava/util/List;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Ljava/util/ArrayList;")); });
+    vm.register_native("Ljava/util/Collections;", "singletonList", "(Ljava/lang/Object;)Ljava/util/List;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto l = v.new_object("Ljava/util/ArrayList;");
+            if (!a.empty()) l->array_elems.push_back(a[0]);
+            return Value::from_obj(l);
+        });
+
+    vm.register_native("Ljava/lang/String;", "matches", "(Ljava/lang/String;)Z",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() < 2) return Value::from_bool(false);
+            try { return Value::from_bool(std::regex_match(v.get_string(a[0].obj), std::regex(v.get_string(a[1].obj)))); }
+            catch (...) { return Value::from_bool(false); }
+        });
+    vm.register_native("Ljava/util/Locale;", "forLanguageTag", "(Ljava/lang/String;)Ljava/util/Locale;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto loc = v.new_object("Ljava/util/Locale;");
+            loc->str_val = a.empty() ? "en-US" : v.get_string(a[0].obj);
+            return Value::from_obj(loc);
+        });
+    vm.register_native("Ljava/lang/Long;", "getLong", "",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            auto o = v.new_object("Ljava/lang/Long;");
+            int64_t def = (a.size() >= 2 && a[1].kind == ValKind::Long) ? a[1].as_long() : 0;
+            o->set_field("value", Value::from_long(def));
+            return Value::from_obj(o);
+        });
+
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "<init>", "",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("val", a[1]);
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "get", "()Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            return (!a.empty() && a[0].obj) ? a[0].obj->get_field("val") : Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "set", "(Ljava/lang/Object;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->set_field("val", a[1]);
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "getAndSet", "(Ljava/lang/Object;)Ljava/lang/Object;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                Value old = a[0].obj->get_field("val");
+                a[0].obj->set_field("val", a[1]);
+                return old;
+            }
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/util/concurrent/atomic/AtomicReference;", "compareAndSet", "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 3 && a[0].obj) {
+                Value cur = a[0].obj->get_field("val");
+                if (cur.obj == a[1].obj) {
+                    a[0].obj->set_field("val", a[2]);
+                    return Value::from_bool(true);
+                }
+            }
+            return Value::from_bool(false);
         });
 }
 

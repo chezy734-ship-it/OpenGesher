@@ -9,6 +9,7 @@
 #include <iostream>
 #include <cassert>
 #include <windows.h>
+#include <shellapi.h>
 #include <psapi.h>
 
 namespace {
@@ -296,17 +297,38 @@ int run_self_tests() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int, char**) {
     using namespace og;
 
+    // Attach to parent terminal if invoked from CLI without redirected pipes; zero console box when double-clicked!
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!hOut || hOut == INVALID_HANDLE_VALUE) {
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE* fp = nullptr;
+            freopen_s(&fp, "CONOUT$", "w", stdout);
+            freopen_s(&fp, "CONOUT$", "w", stderr);
+        }
+    }
+
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    std::vector<std::string> args;
+    if (wargv) {
+        for (int i = 0; i < wargc; ++i) args.push_back(wide_to_utf8(wargv[i]));
+        LocalFree(wargv);
+    }
+
     std::string apk_to_run;
+    std::string screenshot_path;
     bool headless_run = false;
     bool inspect_only = false;
 
-    for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
+    for (size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
         if (arg == "--self-test") {
             return run_self_tests();
+        } else if (arg == "--screenshot" && i + 1 < args.size()) {
+            screenshot_path = args[++i];
         } else if (arg == "--install") {
             return ShellIntegration::install_application(false) ? 0 : 1;
         } else if (arg == "--install-silent") {
@@ -315,11 +337,11 @@ int main(int argc, char** argv) {
             return ShellIntegration::uninstall_application(true, false) ? 0 : 1;
         } else if (arg == "--uninstall-silent") {
             return ShellIntegration::uninstall_application(false, true) ? 0 : 1;
-        } else if (arg == "--log-file" && i + 1 < argc) {
+        } else if (arg == "--log-file" && i + 1 < args.size()) {
             Logger::instance().set_min_level(LogLevel::Debug);
-            Logger::instance().set_live_log_file(fs_path(argv[++i]));
-        } else if (arg == "--export-logs" && i + 1 < argc) {
-            bool ok = ShellIntegration::export_diagnostic_logs(argv[++i]);
+            Logger::instance().set_live_log_file(fs_path(args[++i]));
+        } else if (arg == "--export-logs" && i + 1 < args.size()) {
+            bool ok = ShellIntegration::export_diagnostic_logs(args[++i]);
             std::cout << (ok ? "Logs exported.\n" : "Failed to export logs.\n");
             return ok ? 0 : 1;
         } else if (arg == "--register-apk") {
@@ -417,12 +439,31 @@ int main(int argc, char** argv) {
             std::function<void(const std::shared_ptr<ViewNode>&, int)> dump = [&](const std::shared_ptr<ViewNode>& n, int d) {
                 std::cout << std::string(d * 2, ' ') << "- [" << n->tag_name << "] id=0x"
                           << std::hex << n->id << std::dec
+                          << " (" << static_cast<int>(n->bounds.left) << "," << static_cast<int>(n->bounds.top)
+                          << " -> " << static_cast<int>(n->bounds.right) << "," << static_cast<int>(n->bounds.bottom) << ")"
+                          << (n->gone ? " GONE" : (!n->visible ? " INVIS" : ""))
                           << " text=\"" << n->text << "\"\n";
                 for (const auto& c : n->children) dump(c, d + 1);
             };
             dump(root, 0);
         }
         return 0;
+    }
+
+    if (!screenshot_path.empty()) {
+        AndroidRuntime rt;
+        rt.on_resize(440, 840);
+        if (!apk_to_run.empty()) {
+            if (!rt.load_apk(apk_to_run) || !rt.start_launcher_activity()) return 1;
+            rt.on_resize(440, 840);
+        } else {
+            LauncherDashboard::populate(rt, nullptr, nullptr);
+            rt.on_resize(440, 840);
+        }
+        D2DRenderer renderer;
+        bool ok = renderer.render_to_png(rt, screenshot_path, 440, 840);
+        std::cout << (ok ? ("Saved screenshot: " + screenshot_path + "\n") : "Screenshot failed!\n");
+        return ok ? 0 : 1;
     }
 
     // GUI Single-Process Mode
@@ -437,7 +478,7 @@ int main(int argc, char** argv) {
         }
     };
 
-    if (!window.create("ShvungUp - Android Runtime for Windows", 440, 800)) {
+    if (!window.create("ShvungUp - Android Runtime for Windows", 440, 840)) {
         OG_LOGE("Main", "Failed to create Win32 window");
         return 1;
     }

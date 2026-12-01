@@ -1,4 +1,5 @@
 #include "opengesher/platform.h"
+#include <cmath>
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
@@ -21,7 +22,13 @@ Win32AppWindow::~Win32AppWindow() {
 }
 
 bool Win32AppWindow::create(const std::string& title, int width, int height) {
+    SetProcessDPIAware();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    HDC sdc = GetDC(nullptr);
+    float sys_dpi = sdc ? static_cast<float>(GetDeviceCaps(sdc, LOGPIXELSX)) : 96.0f;
+    if (sdc) ReleaseDC(nullptr, sdc);
+    dpi_scale_ = std::max(1.0f, sys_dpi / 96.0f);
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -32,7 +39,9 @@ bool Win32AppWindow::create(const std::string& title, int width, int height) {
     wc.lpszClassName = L"ShvungUpWindowClass";
     RegisterClassExW(&wc);
 
-    RECT rc{0, 0, width, height};
+    int phys_w = static_cast<int>(std::lround(width * dpi_scale_));
+    int phys_h = static_cast<int>(std::lround(height * dpi_scale_));
+    RECT rc{0, 0, phys_w, phys_h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
 
     std::wstring wtitle = utf8_to_wide(title);
@@ -75,7 +84,8 @@ int Win32AppWindow::run_loop(AndroidRuntime& runtime) {
 
     RECT rc{};
     GetClientRect(static_cast<HWND>(hwnd_), &rc);
-    runtime.on_resize(static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
+    runtime.on_resize(static_cast<float>(rc.right - rc.left) / dpi_scale_,
+                      static_cast<float>(rc.bottom - rc.top) / dpi_scale_);
 
     // Trim startup memory immediately so idle footprint stays minimal on weak PCs
     trim_process_working_set();
@@ -115,7 +125,8 @@ intptr_t Win32AppWindow::handle_message(uint32_t msg, uintptr_t wp, intptr_t lp)
             uint32_t w = LOWORD(lp);
             uint32_t ht = HIWORD(lp);
             if (renderer_) renderer_->resize(w, ht);
-            if (runtime_) runtime_->on_resize(static_cast<float>(w), static_cast<float>(ht));
+            if (runtime_) runtime_->on_resize(static_cast<float>(w) / dpi_scale_,
+                                              static_cast<float>(ht) / dpi_scale_);
             return 0;
         }
         case WM_PAINT: {
@@ -127,13 +138,13 @@ intptr_t Win32AppWindow::handle_message(uint32_t msg, uintptr_t wp, intptr_t lp)
         }
         case WM_LBUTTONDOWN: {
             SetFocus(h);
-            if (runtime_) runtime_->on_pointer_down(static_cast<float>(GET_X_LPARAM(lp)),
-                                                    static_cast<float>(GET_Y_LPARAM(lp)));
+            if (runtime_) runtime_->on_pointer_down(static_cast<float>(GET_X_LPARAM(lp)) / dpi_scale_,
+                                                    static_cast<float>(GET_Y_LPARAM(lp)) / dpi_scale_);
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (runtime_) runtime_->on_pointer_up(static_cast<float>(GET_X_LPARAM(lp)),
-                                                  static_cast<float>(GET_Y_LPARAM(lp)));
+            if (runtime_) runtime_->on_pointer_up(static_cast<float>(GET_X_LPARAM(lp)) / dpi_scale_,
+                                                  static_cast<float>(GET_Y_LPARAM(lp)) / dpi_scale_);
             return 0;
         }
         case WM_MOUSEWHEEL: {

@@ -42,6 +42,11 @@ struct RectF {
     bool contains(float x, float y) const { return x >= left && x <= right && y >= top && y <= bottom; }
 };
 
+struct VectorPathCmd {
+    std::string path_data;
+    uint32_t fill_color = 0xFF334155;
+};
+
 struct ViewNode : public std::enable_shared_from_this<ViewNode> {
     ViewType type = ViewType::View;
     uint32_t id = 0;
@@ -54,6 +59,22 @@ struct ViewNode : public std::enable_shared_from_this<ViewNode> {
     float weight = 0.0f;
     Orientation orientation = Orientation::Vertical;
     int gravity = 0; // 0x11 = center, 0x01 = center_horizontal, 0x10 = center_vertical, 0x05 = right
+
+    // Container / ConstraintLayout / ViewSwitcher metadata
+    bool is_constraint_layout = false;
+    bool is_guideline = false;
+    bool is_table_row = false;
+    bool is_view_switcher = false;
+    int displayed_child = 0;
+    float guide_percent = -1.0f;
+    uint32_t constraint_top_to_top = 0;       // 0xFFFFFFFF = parent
+    uint32_t constraint_top_to_bottom = 0;
+    uint32_t constraint_bottom_to_top = 0;
+    uint32_t constraint_bottom_to_bottom = 0;
+    uint32_t constraint_start_to_start = 0;
+    uint32_t constraint_start_to_end = 0;
+    uint32_t constraint_end_to_start = 0;
+    uint32_t constraint_end_to_end = 0;
 
     float pad_l = 0, pad_t = 0, pad_r = 0, pad_b = 0;
     float mar_l = 0, mar_t = 0, mar_r = 0, mar_b = 0;
@@ -70,6 +91,7 @@ struct ViewNode : public std::enable_shared_from_this<ViewNode> {
 
     uint32_t bg_color = 0x00000000; // ARGB (0 = transparent)
     uint32_t text_color = 0xFF1F2937;
+    uint32_t tint_color = 0x00000000;
     float text_size = 16.0f;
     bool text_bold = false;
     float corner_radius = 0.0f;
@@ -78,6 +100,9 @@ struct ViewNode : public std::enable_shared_from_this<ViewNode> {
     std::string hint;
     std::string image_path;
     std::vector<uint8_t> image_bytes;
+    float vector_vp_w = 24.0f;
+    float vector_vp_h = 24.0f;
+    std::vector<VectorPathCmd> vector_paths;
     std::string web_url;
     std::string web_html;
 
@@ -367,7 +392,7 @@ public:
     std::string app_title() const;
 
     void set_invalidate_callback(std::function<void()> cb) { invalidate_cb_ = std::move(cb); }
-    void request_redraw() { if (invalidate_cb_) invalidate_cb_(); }
+    void request_redraw();
     void attach_host_hwnd(void* hwnd);
 
     std::shared_ptr<SharedPrefsStore> get_shared_prefs(const std::string& name);

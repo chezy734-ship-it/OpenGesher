@@ -84,8 +84,8 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
     root->orientation = Orientation::Vertical;
     root->lp_width = -1;
     root->lp_height = -2;
-    root->pad_l = root->pad_r = 18;
-    root->pad_t = root->pad_b = 18;
+    root->pad_l = root->pad_r = 16;
+    root->pad_t = root->pad_b = 14;
     scroll->add_child(root);
 
     // ========================================================================
@@ -97,8 +97,8 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
     header->lp_width = -1;
     header->bg_color = 0xFF0F172A;
     header->corner_radius = 14.0f;
-    header->pad_l = header->pad_r = 18;
-    header->pad_t = header->pad_b = 16;
+    header->pad_l = header->pad_r = 16;
+    header->pad_t = header->pad_b = 12;
     root->add_child(header);
 
     auto title = std::make_shared<ViewNode>();
@@ -272,8 +272,8 @@ void LauncherDashboard::populate(AndroidRuntime& runtime,
         sw->lp_width = -1;
         sw->text = label;
         sw->checked = flag;
-        sw->text_size = 13.5f;
-        sw->mar_t = 4;
+        sw->text_size = 13.0f;
+        sw->mar_t = 2;
         sw->native_on_click = [&flag, &runtime, refresh_status, label](ViewNode& node) {
             flag = node.checked;
             HardwareBridge::save_settings();

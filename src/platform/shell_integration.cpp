@@ -77,7 +77,7 @@ static bool create_shell_shortcut(const std::string& target_exe, const std::stri
 }
 
 // ============================================================================
-// .apk File Association
+// .apk File Association (Windows 10/11 OpenWith + Context Menu + ProgID)
 // ============================================================================
 bool ShellIntegration::register_apk_association(const std::string& exe_path) {
     std::wstring exe = utf8_to_wide(exe_path);
@@ -85,21 +85,56 @@ bool ShellIntegration::register_apk_association(const std::string& exe_path) {
     std::wstring icon = L"\"" + exe + L"\",0";
 
     bool ok = true;
+    // 1. Primary ProgID & .apk default class
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\.apk", L"", L"ShvungUp.APK");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\.apk\\OpenWithProgids", L"ShvungUp.APK", L"");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK", L"", L"Android Application Package (ShvungUp)");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK", L"FriendlyTypeName", L"Android Application Package (ShvungUp)");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\DefaultIcon", L"", icon);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\shell\\open", L"FriendlyAppName", L"ShvungUp (שוונג-אפ)");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\shell\\open\\command", L"", cmd);
+
+    // 2. Register in Windows 10/11 Explorer OpenWithProgids & Applications\shvungup.exe
+    //    (Ensures ShvungUp appears in "Open with" even if prior tools like WSA/APK-Editor exist)
+    write_reg_sz(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.apk\\OpenWithProgids", L"ShvungUp.APK", L"");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe", L"FriendlyAppName", L"ShvungUp (שוונג-אפ)");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe\\DefaultIcon", L"", icon);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe\\SupportedTypes", L".apk", L"");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe\\shell\\open\\command", L"", cmd);
+
+    // 3. Direct right-click context menu on all .apk files (works immediately regardless of UserChoice hash)
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp", L"", L"פתח באמצעות ShvungUp");
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp", L"Icon", icon);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp\\command", L"", cmd);
 
     if (ok) {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-        OG_LOGI("ShellIntegration", "Registered .apk double-click association -> " + exe_path);
+        OG_LOGI("ShellIntegration", "Registered .apk association & context menu -> " + exe_path);
     }
     return ok;
 }
 
 bool ShellIntegration::unregister_apk_association() {
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\.apk");
+    // Cleanly remove ShvungUp ProgID, Applications entry, and SystemFileAssociations verb
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp");
+
+    // Remove OpenWithProgids value without wiping user's other .apk tools
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\.apk\\OpenWithProgids", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+        RegDeleteValueW(hKey, L"ShvungUp.APK");
+        RegCloseKey(hKey);
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.apk\\OpenWithProgids", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+        RegDeleteValueW(hKey, L"ShvungUp.APK");
+        RegCloseKey(hKey);
+    }
+    if (is_apk_associated()) {
+        RegDeleteValueW(HKEY_CURRENT_USER, L"Software\\Classes\\.apk");
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\.apk");
+    }
+
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return true;
 }

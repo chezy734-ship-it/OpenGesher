@@ -16,7 +16,7 @@ float ResValue::as_dimension_px(float density, float scaled_density) const {
         1.0f / (1 << 15),
         1.0f / (1 << 23)
     };
-    int32_t mantissa = static_cast<int32_t>(data & 0xFFFFFF00u);
+    int32_t mantissa = static_cast<int32_t>(data) >> 8;
     uint32_t radix = (data >> 4) & 0x3u;
     uint32_t unit = data & 0xFu;
     float value = static_cast<float>(mantissa) * RADIX_MULTS[radix];

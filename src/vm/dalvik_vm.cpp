@@ -180,23 +180,59 @@ std::string DalvikVM::to_string(const Value& v) {
 
 bool DalvikVM::is_instance_of(const std::string& sub_desc, const std::string& target_desc) {
     if (sub_desc == target_desc || target_desc == "Ljava/lang/Object;") return true;
+    if (!sub_desc.empty() && sub_desc[0] == '[') {
+        if (target_desc == "Ljava/io/Serializable;" || target_desc == "Ljava/lang/Cloneable;") return true;
+        if (!target_desc.empty() && target_desc[0] == '[') {
+            return is_instance_of(sub_desc.substr(1), target_desc.substr(1));
+        }
+        return false;
+    }
+
+    auto push_builtin_supers = [](const std::string& cur, std::vector<std::string>& out) {
+        if (cur == "Ljava/lang/Class;") {
+            out.insert(out.end(), {"Ljava/lang/reflect/Type;", "Ljava/lang/reflect/AnnotatedElement;",
+                                   "Ljava/lang/reflect/GenericDeclaration;", "Ljava/io/Serializable;"});
+        } else if (cur == "Ljava/lang/String;") {
+            out.insert(out.end(), {"Ljava/lang/CharSequence;", "Ljava/lang/Comparable;", "Ljava/io/Serializable;"});
+        } else if (cur == "Ljava/lang/StringBuilder;" || cur == "Ljava/lang/StringBuffer;") {
+            out.insert(out.end(), {"Ljava/lang/CharSequence;", "Ljava/lang/Appendable;", "Ljava/io/Serializable;"});
+        } else if (cur == "Ljava/util/ArrayList;" || cur == "Ljava/util/LinkedList;" ||
+                   cur == "Ljava/util/concurrent/CopyOnWriteArrayList;") {
+            out.insert(out.end(), {"Ljava/util/AbstractList;", "Ljava/util/List;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"});
+        } else if (cur == "Ljava/util/List;" || cur == "Ljava/util/Set;" || cur == "Ljava/util/Queue;") {
+            out.insert(out.end(), {"Ljava/util/Collection;", "Ljava/lang/Iterable;"});
+        } else if (cur == "Ljava/util/Collection;") {
+            out.push_back("Ljava/lang/Iterable;");
+        } else if (cur == "Ljava/util/HashSet;" || cur == "Ljava/util/LinkedHashSet;") {
+            out.insert(out.end(), {"Ljava/util/Set;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"});
+        } else if (cur == "Ljava/util/HashMap;" || cur == "Ljava/util/LinkedHashMap;" ||
+                   cur == "Ljava/util/concurrent/ConcurrentHashMap;") {
+            out.push_back("Ljava/util/Map;");
+        } else if (cur == "Landroid/app/Application;" || cur == "Landroid/app/Service;") {
+            out.push_back("Landroid/content/Context;");
+        }
+    };
+
     std::vector<std::string> queue = {sub_desc};
     std::unordered_map<std::string, bool> visited;
     visited[sub_desc] = true;
-    for (size_t qi = 0; qi < queue.size() && qi < 128; ++qi) {
+    for (size_t qi = 0; qi < queue.size() && qi < 160; ++qi) {
         const std::string cur = queue[qi];
         if (cur == target_desc) return true;
+
+        std::vector<std::string> nexts;
+        push_builtin_supers(cur, nexts);
+
         auto it = classes_.find(cur);
-        if (it == classes_.end()) continue;
-        if (!it->second->super_desc.empty() && !visited[it->second->super_desc]) {
-            visited[it->second->super_desc] = true;
-            queue.push_back(it->second->super_desc);
+        if (it != classes_.end()) {
+            if (!it->second->super_desc.empty()) nexts.push_back(it->second->super_desc);
+            for (const auto& iface : it->second->interfaces) nexts.push_back(iface);
         }
-        for (const auto& iface : it->second->interfaces) {
-            if (iface == target_desc) return true;
-            if (!visited[iface]) {
-                visited[iface] = true;
-                queue.push_back(iface);
+        for (const auto& nx : nexts) {
+            if (nx == target_desc) return true;
+            if (!visited[nx]) {
+                visited[nx] = true;
+                queue.push_back(nx);
             }
         }
     }
@@ -363,6 +399,18 @@ Value DalvikVM::invoke_method(const std::string& class_desc,
         // Graceful stub for unimplemented constructor or framework method
         if (method_name == "<init>") return Value::null_val();
         OG_LOGD("DalvikVM", "Unimplemented method stub: " + class_desc + "->" + method_name + proto_desc);
+        auto rp = proto_desc.rfind(')');
+        if (rp != std::string::npos) {
+            std::string ret_t = proto_desc.substr(rp + 1);
+            if (ret_t == "Ljava/util/List;" || ret_t == "Ljava/util/Collection;" || ret_t == "Ljava/lang/Iterable;")
+                return Value::from_obj(new_object("Ljava/util/ArrayList;"));
+            if (ret_t == "Ljava/util/Set;")
+                return Value::from_obj(new_object("Ljava/util/HashSet;"));
+            if (ret_t == "Ljava/util/Map;")
+                return Value::from_obj(new_object("Ljava/util/HashMap;"));
+            if (ret_t == "Ljava/util/Iterator;")
+                return Value::from_obj(new_object("Ljava/util/Iterator;"));
+        }
         return Value::null_val();
     }
 
@@ -459,8 +507,10 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
         last_result = invoke_method(target_cls, mid.name, mid.proto_desc, call_args, is_virtual);
     };
 
+    size_t local_steps = 0;
     while (pc < n) {
-        if (++insn_counter_ > 50'000'000ULL) {
+        ++insn_counter_;
+        if (++local_steps > 2'000'000ULL) {
             throw_exception("Ljava/lang/RuntimeException;", "Instruction limit reached");
             return Value::null_val();
         }
@@ -819,7 +869,8 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
                 int dst = aa & 0xF, obj = (aa >> 4) & 0xF;
                 const auto& fid = dex.field_at(insns[pc + 1]);
                 if (!regs[obj].obj) {
-                    throw_exception("Ljava/lang/NullPointerException;", "iget " + fid.name);
+                    throw_exception("Ljava/lang/NullPointerException;",
+                                    "iget " + fid.class_desc + "->" + fid.name + " in " + method.class_desc + "." + method.name);
                     if (!handle_exception(cur_pc)) return Value::null_val();
                     break;
                 }
@@ -831,7 +882,8 @@ Value DalvikVM::execute_dex_method(const VmMethod& method, const std::vector<Val
                 int src = aa & 0xF, obj = (aa >> 4) & 0xF;
                 const auto& fid = dex.field_at(insns[pc + 1]);
                 if (!regs[obj].obj) {
-                    throw_exception("Ljava/lang/NullPointerException;", "iput " + fid.name);
+                    throw_exception("Ljava/lang/NullPointerException;",
+                                    "iput " + fid.class_desc + "->" + fid.name + " in " + method.class_desc + "." + method.name);
                     if (!handle_exception(cur_pc)) return Value::null_val();
                     break;
                 }

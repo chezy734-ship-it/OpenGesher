@@ -1,5 +1,6 @@
 #include "opengesher/framework.h"
 #include "opengesher/native_bridge.h"
+#include "opengesher/platform.h"
 
 namespace og {
 
@@ -42,12 +43,26 @@ bool AndroidRuntime::load_apk(const std::string& apk_path) {
 }
 
 bool AndroidRuntime::start_launcher_activity() {
+    auto clear_app_exc = [&](const char* stage) {
+        if (vm_.has_exception()) {
+            auto exc = vm_.take_exception();
+            OG_LOGW("AndroidRuntime", std::string("Handled exception in ") + stage + ": " +
+                    (exc ? (exc->class_desc + " -> " + exc->str_val) : "unknown"));
+        }
+    };
+
     std::string app_cls = apk_.manifest().application_class;
     if (!app_cls.empty()) {
         std::string desc = DalvikVM::java_name_to_desc(app_cls);
         app_obj_ = vm_.new_object(desc);
         vm_.invoke_method(desc, "<init>", "()V", {Value::from_obj(app_obj_)}, false);
+        clear_app_exc("Application.<init>");
+        auto base_ctx = vm_.new_object("Landroid/content/Context;");
+        vm_.invoke_method(desc, "attachBaseContext", "(Landroid/content/Context;)V",
+                          {Value::from_obj(app_obj_), Value::from_obj(base_ctx)}, true);
+        clear_app_exc("Application.attachBaseContext");
         vm_.invoke_method(desc, "onCreate", "()V", {Value::from_obj(app_obj_)}, true);
+        clear_app_exc("Application.onCreate");
     } else {
         app_obj_ = vm_.new_object("Landroid/app/Application;");
     }
@@ -63,6 +78,7 @@ bool AndroidRuntime::start_launcher_activity() {
 
     current_activity_ = vm_.new_object(act_desc);
     vm_.invoke_method(act_desc, "<init>", "()V", {Value::from_obj(current_activity_)}, false);
+    clear_app_exc("Activity.<init>");
 
     // Call onCreate(Bundle savedInstanceState)
     auto bundle = Value::null_val();
@@ -75,35 +91,221 @@ bool AndroidRuntime::start_launcher_activity() {
     }
 
     vm_.invoke_method(act_desc, "onStart", "()V", {Value::from_obj(current_activity_)}, true);
+    clear_app_exc("Activity.onStart");
     vm_.invoke_method(act_desc, "onResume", "()V", {Value::from_obj(current_activity_)}, true);
+    clear_app_exc("Activity.onResume");
 
-    // If Activity didn't call setContentView, build a helpful fallback screen
+    // If Activity threw mid-onCreate before calling setContentView, try matching its res/layout XML!
+    if (!root_view_) {
+        std::string simple = launcher;
+        if (auto d = simple.rfind('.'); d != std::string::npos) simple = simple.substr(d + 1);
+        if (simple.size() > 8 && simple.substr(simple.size() - 8) == "Activity") {
+            simple = simple.substr(0, simple.size() - 8);
+        }
+        std::string snake = "activity";
+        for (char ch : simple) {
+            if (std::isupper(static_cast<unsigned char>(ch))) {
+                snake.push_back('_');
+                snake.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            } else {
+                snake.push_back(ch);
+            }
+        }
+        std::vector<std::string> candidates = { snake, "activity_welcome", "activity_main", "activity_splash", "main" };
+        for (const auto& cand : candidates) {
+            if (auto* re = apk_.resources().get_by_name("layout", cand)) {
+                if (auto xml = apk_.load_layout(re->id)) {
+                    if (auto inflated = LayoutInflater::inflate(apk_, xml, vm_, density_)) {
+                        OG_LOGI("AndroidRuntime", "Auto-inflated matching layout: @layout/" + cand);
+                        set_root_view(inflated);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Wrap classic ActionBar-style root layouts (e.g. <merge> or <ScrollView> without Toolbar) with Android AppBar
+    if (root_view_ && (root_view_->tag_name == "merge" || root_view_->tag_name == "ScrollView")) {
+        auto frame = std::make_shared<ViewNode>();
+        frame->type = ViewType::LinearLayout;
+        frame->orientation = Orientation::Vertical;
+        frame->lp_width = -1;
+        frame->lp_height = -1;
+        frame->bg_color = 0xFFFFFFFF;
+
+        auto bar = std::make_shared<ViewNode>();
+        bar->type = ViewType::LinearLayout;
+        bar->orientation = Orientation::Horizontal;
+        bar->gravity = 0x10;
+        bar->lp_width = -1;
+        bar->lp_height = 52.0f;
+        bar->bg_color = 0xFF1E293B;
+        bar->pad_l = bar->pad_r = 16.0f;
+
+        auto bar_title = std::make_shared<ViewNode>();
+        bar_title->type = ViewType::TextView;
+        bar_title->text = app_title();
+        bar_title->text_size = 18.0f;
+        bar_title->text_bold = true;
+        bar_title->text_color = 0xFFFFFFFF;
+        bar->add_child(bar_title);
+
+        root_view_->lp_width = -1;
+        root_view_->lp_height = 0;
+        root_view_->weight = 1.0f;
+        frame->add_child(bar);
+        frame->add_child(root_view_);
+        set_root_view(frame);
+    }
+
+    // Auto-focus first visible EditText so keyboard input works immediately
+    if (root_view_ && !focused_view_) {
+        std::function<void(const std::shared_ptr<ViewNode>&)> find_et = [&](const std::shared_ptr<ViewNode>& n) {
+            if (!n || focused_view_ || n->gone || !n->visible) return;
+            if (n->type == ViewType::EditText) {
+                focused_view_ = n;
+                n->focused = true;
+                if (n->hint.empty() && n->text_size <= 24.0f) n->hint = "Type here...";
+                if (n->lp_width == -2.0f) n->lp_width = -1.0f;
+                return;
+            }
+            if (n->is_view_switcher) {
+                if (n->displayed_child >= 0 && static_cast<size_t>(n->displayed_child) < n->children.size())
+                    find_et(n->children[n->displayed_child]);
+                return;
+            }
+            for (const auto& c : n->children) find_et(c);
+        };
+        find_et(root_view_);
+        if (focused_view_) request_redraw();
+    }
+
+    // If Activity still has no XML UI (e.g. Compose/Flutter/Unity/native SDK screen), build a rich Material dashboard card
     if (!root_view_) {
         auto fallback = std::make_shared<ViewNode>();
         fallback->type = ViewType::LinearLayout;
+        fallback->orientation = Orientation::Vertical;
         fallback->lp_width = -1;
         fallback->lp_height = -1;
-        fallback->bg_color = 0xFFF8FAFC;
-        fallback->pad_l = fallback->pad_t = fallback->pad_r = fallback->pad_b = 20.0f;
+        fallback->bg_color = 0xFFF1F5F9;
+        fallback->pad_l = fallback->pad_t = fallback->pad_r = fallback->pad_b = 18.0f;
+
+        auto header = std::make_shared<ViewNode>();
+        header->type = ViewType::LinearLayout;
+        header->orientation = Orientation::Horizontal;
+        header->gravity = 0x10;
+        header->lp_width = -1;
+        header->bg_color = 0xFF0F172A;
+        header->corner_radius = 14.0f;
+        header->pad_l = header->pad_r = 16.0f;
+        header->pad_t = header->pad_b = 16.0f;
+
+        if (!apk_.manifest().app_icon_path.empty()) {
+            std::vector<uint8_t> icon_bytes;
+            if (apk_.read_file(apk_.manifest().app_icon_path, icon_bytes) && !icon_bytes.empty()) {
+                auto ico = std::make_shared<ViewNode>();
+                ico->type = ViewType::ImageView;
+                ico->lp_width = 52.0f;
+                ico->lp_height = 52.0f;
+                ico->mar_r = 14.0f;
+                ico->image_path = apk_.manifest().app_icon_path;
+                ico->image_bytes = std::move(icon_bytes);
+                header->add_child(ico);
+            }
+        }
+
+        auto hcol = std::make_shared<ViewNode>();
+        hcol->type = ViewType::LinearLayout;
+        hcol->orientation = Orientation::Vertical;
+        hcol->weight = 1.0f;
 
         auto title = std::make_shared<ViewNode>();
         title->type = ViewType::TextView;
-        title->text = apk_.manifest().app_label;
-        title->text_size = 22.0f;
+        title->text = app_title();
+        title->text_size = 20.0f;
         title->text_bold = true;
-        fallback->add_child(title);
+        title->text_color = 0xFFFFFFFF;
+        hcol->add_child(title);
+
+        auto ver = std::make_shared<ViewNode>();
+        ver->type = ViewType::TextView;
+        ver->text = apk_.manifest().package_name + "  •  v" + apk_.manifest().version_name;
+        ver->text_size = 12.5f;
+        ver->text_color = 0xFF94A3B8;
+        ver->mar_t = 4.0f;
+        hcol->add_child(ver);
+
+        header->add_child(hcol);
+        fallback->add_child(header);
+
+        auto card = std::make_shared<ViewNode>();
+        card->type = ViewType::LinearLayout;
+        card->orientation = Orientation::Vertical;
+        card->lp_width = -1;
+        card->bg_color = 0xFFFFFFFF;
+        card->corner_radius = 12.0f;
+        card->pad_l = card->pad_r = 16.0f;
+        card->pad_t = card->pad_b = 14.0f;
+        card->mar_t = 14.0f;
+
+        auto bt_r = HardwareBridge::enumerate_bluetooth_radios();
+        auto bt_d = HardwareBridge::enumerate_bluetooth_devices(false);
+        auto net = HardwareBridge::get_network_status();
 
         auto info = std::make_shared<ViewNode>();
         info->type = ViewType::TextView;
-        info->text = "Package: " + apk_.manifest().package_name + "\nActivity: " + launcher +
-                     "\nClasses loaded: " + std::to_string(vm_.loaded_class_count());
-        info->text_size = 14.0f;
-        info->text_color = 0xFF475569;
-        info->mar_t = 12.0f;
-        fallback->add_child(info);
+        info->lp_width = -1;
+        info->text = "Activity: " + launcher +
+                     "\nLoaded DEX classes: " + std::to_string(vm_.loaded_class_count()) +
+                     "  |  Native .so libs: " + std::to_string(apk_.native_lib_entries().size()) +
+                     "\nNetwork: " + (net.online ? ("Online (" + net.ipv4_address + ")") : "Offline") +
+                     "\nBluetooth Radios: " + std::to_string(bt_r.size()) +
+                     "  |  Paired Devices: " + std::to_string(bt_d.size()) +
+                     (bt_r.empty() ? "\n\nNote: No Bluetooth adapter detected on this PC. Connect a USB Bluetooth dongle to pair speakers/headphones." : "");
+        info->text_size = 13.5f;
+        info->text_color = 0xFF334155;
+        card->add_child(info);
+        fallback->add_child(card);
+
+        auto bt_btn = std::make_shared<ViewNode>();
+        bt_btn->type = ViewType::Button;
+        bt_btn->lp_width = -1;
+        bt_btn->text = "Open Windows Bluetooth Settings";
+        bt_btn->bg_color = 0xFF2563EB;
+        bt_btn->text_color = 0xFFFFFFFF;
+        bt_btn->corner_radius = 10.0f;
+        bt_btn->mar_t = 12.0f;
+        bt_btn->native_on_click = [](ViewNode&) { HardwareBridge::open_windows_settings("ms-settings:bluetooth"); };
+        fallback->add_child(bt_btn);
+
+        auto log_btn = std::make_shared<ViewNode>();
+        log_btn->type = ViewType::Button;
+        log_btn->lp_width = -1;
+        log_btn->text = "Export Diagnostic Logcat (F12)";
+        log_btn->bg_color = 0xFF0EA5E9;
+        log_btn->text_color = 0xFFFFFFFF;
+        log_btn->corner_radius = 10.0f;
+        log_btn->mar_t = 8.0f;
+        log_btn->native_on_click = [this](ViewNode&) {
+            std::string dst = ShellIntegration::save_log_file_dialog(host_hwnd_);
+            if (!dst.empty() && ShellIntegration::export_diagnostic_logs(dst)) {
+                show_toast("Exported Logcat -> " + dst);
+            }
+        };
+        fallback->add_child(log_btn);
+
         set_root_view(fallback);
     }
     return true;
+}
+
+void AndroidRuntime::request_redraw() {
+    if (root_view_) {
+        root_view_->measure(screen_w_, screen_h_);
+        root_view_->layout(0, 0, screen_w_, screen_h_);
+    }
+    if (invalidate_cb_) invalidate_cb_();
 }
 
 void AndroidRuntime::stop() {
@@ -1446,6 +1648,78 @@ void AndroidRuntime::register_android_framework() {
     vm_.register_native("Landroid/bluetooth/BluetoothDevice;", "getBondState", "()I",
         [](DalvikVM&, const std::vector<Value>& a) {
             return (!a.empty() && a[0].obj) ? a[0].obj->get_field("bondState") : Value::from_int(10);
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothAdapter;", "getBluetoothLeScanner", "()Landroid/bluetooth/le/BluetoothLeScanner;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Landroid/bluetooth/le/BluetoothLeScanner;"));
+        });
+    vm_.register_native("Landroid/bluetooth/le/BluetoothLeScanner;", "startScan", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/bluetooth/le/BluetoothLeScanner;", "stopScan", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm_.register_native("Landroid/bluetooth/le/ScanSettings$Builder;", "build", "()Landroid/bluetooth/le/ScanSettings;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/bluetooth/le/ScanSettings;")); });
+    vm_.register_native("Landroid/bluetooth/le/ScanSettings$Builder;", "setScanMode", "(I)Landroid/bluetooth/le/ScanSettings$Builder;",
+        [](DalvikVM&, const std::vector<Value>& a) { return a.empty() ? Value::null_val() : a[0]; });
+    vm_.register_native("Landroid/bluetooth/le/ScanFilter$Builder;", "build", "()Landroid/bluetooth/le/ScanFilter;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/bluetooth/le/ScanFilter;")); });
+    vm_.register_native("Landroid/bluetooth/BluetoothManager;", "getConnectedDevices", "(I)Ljava/util/List;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto list = v.new_object("Ljava/util/ArrayList;");
+            for (const auto& d : HardwareBridge::enumerate_bluetooth_devices(false)) {
+                if (!d.connected) continue;
+                auto dev = v.new_object("Landroid/bluetooth/BluetoothDevice;");
+                dev->set_field("name", Value::from_obj(v.new_string(d.name)));
+                dev->set_field("address", Value::from_obj(v.new_string(d.address_or_id)));
+                dev->set_field("bondState", Value::from_int(12));
+                list->array_elems.push_back(Value::from_obj(dev));
+            }
+            return Value::from_obj(list);
+        });
+    vm_.register_native("Landroid/bluetooth/BluetoothDevice;", "connectGatt", "",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/bluetooth/BluetoothGatt;")); });
+
+    // TextUtils, ViewAnimator/ViewSwitcher, NetworkRequest, Activity helpers
+    vm_.register_native("Landroid/text/TextUtils;", "isEmpty", "(Ljava/lang/CharSequence;)Z",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return Value::from_bool(a.empty() || a[0].is_null() || v.get_string(a[0].obj).empty());
+        });
+    vm_.register_native("Landroid/app/Activity;", "requestWindowFeature", "(I)Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm_.register_native("Landroid/app/Activity;", "isChild", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
+    vm_.register_native("Landroid/net/NetworkRequest$Builder;", "build", "()Landroid/net/NetworkRequest;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/net/NetworkRequest;")); });
+    vm_.register_native("Landroid/net/NetworkRequest$Builder;", "addCapability", "(I)Landroid/net/NetworkRequest$Builder;",
+        [](DalvikVM&, const std::vector<Value>& a) { return a.empty() ? Value::null_val() : a[0]; });
+    vm_.register_native("Landroid/net/NetworkRequest$Builder;", "addTransportType", "(I)Landroid/net/NetworkRequest$Builder;",
+        [](DalvikVM&, const std::vector<Value>& a) { return a.empty() ? Value::null_val() : a[0]; });
+    vm_.register_native("Landroid/widget/ViewAnimator;", "setDisplayedChild", "(I)V",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj && a[0].obj->native_peer) {
+                auto vn = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                vn->displayed_child = std::clamp(a[1].as_int(), 0, std::max(0, static_cast<int>(vn->children.size()) - 1));
+                request_redraw();
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/widget/ViewAnimator;", "showNext", "()V",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                auto vn = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                if (!vn->children.empty()) vn->displayed_child = (vn->displayed_child + 1) % static_cast<int>(vn->children.size());
+                request_redraw();
+            }
+            return Value::null_val();
+        });
+    vm_.register_native("Landroid/widget/ViewAnimator;", "showPrevious", "()V",
+        [this](DalvikVM&, const std::vector<Value>& a) {
+            if (!a.empty() && a[0].obj && a[0].obj->native_peer) {
+                auto vn = std::static_pointer_cast<ViewNode>(a[0].obj->native_peer);
+                if (!vn->children.empty()) vn->displayed_child = (vn->displayed_child + static_cast<int>(vn->children.size()) - 1) % static_cast<int>(vn->children.size());
+                request_redraw();
+            }
+            return Value::null_val();
         });
 
     // ========================================================================

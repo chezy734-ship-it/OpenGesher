@@ -72,6 +72,15 @@ foreach ($src in $Sources) {
     }
 }
 
+$RcPath = Join-Path $Root "resources\shvungup.rc"
+if (Test-Path $RcPath) {
+    $ResObj = Join-Path $BuildDir "shvungup_res.o"
+    Write-Host "  [RC]  resources/shvungup.rc"
+    & windres $RcPath -O coff -o $ResObj
+    if ($LASTEXITCODE -ne 0) { throw "Resource compilation failed for $RcPath" }
+    $ObjFiles += $ResObj
+}
+
 $OutExe = Join-Path $BuildDir "shvungup.exe"
 Write-Host "=== Linking $OutExe ===" -ForegroundColor Cyan
 $Libs = @(

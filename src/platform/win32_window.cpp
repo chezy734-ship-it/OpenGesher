@@ -36,6 +36,8 @@ bool Win32AppWindow::create(const std::string& title, int width, int height) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = reinterpret_cast<WNDPROC>(&Win32AppWindow::wnd_proc);
     wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hIcon = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = L"ShvungUpWindowClass";
     RegisterClassExW(&wc);

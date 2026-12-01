@@ -82,15 +82,16 @@ static bool create_shell_shortcut(const std::string& target_exe, const std::stri
 bool ShellIntegration::register_apk_association(const std::string& exe_path) {
     std::wstring exe = utf8_to_wide(exe_path);
     std::wstring cmd = L"\"" + exe + L"\" \"%1\"";
-    std::wstring icon = L"\"" + exe + L"\",0";
+    std::wstring app_icon = L"\"" + exe + L"\",0";
+    std::wstring apk_icon = L"\"" + exe + L"\",1";
 
     bool ok = true;
-    // 1. Primary ProgID & .apk default class
+    // 1. Primary ProgID & .apk default class (dedicated APK file icon = resource index 1)
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\.apk", L"", L"ShvungUp.APK");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\.apk\\OpenWithProgids", L"ShvungUp.APK", L"");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK", L"", L"Android Application Package (ShvungUp)");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK", L"FriendlyTypeName", L"Android Application Package (ShvungUp)");
-    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\DefaultIcon", L"", icon);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\DefaultIcon", L"", apk_icon);
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\shell\\open", L"FriendlyAppName", L"ShvungUp (שוונג-אפ)");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\ShvungUp.APK\\shell\\open\\command", L"", cmd);
 
@@ -98,13 +99,13 @@ bool ShellIntegration::register_apk_association(const std::string& exe_path) {
     //    (Ensures ShvungUp appears in "Open with" even if prior tools like WSA/APK-Editor exist)
     write_reg_sz(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.apk\\OpenWithProgids", L"ShvungUp.APK", L"");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe", L"FriendlyAppName", L"ShvungUp (שוונג-אפ)");
-    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe\\DefaultIcon", L"", icon);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe\\DefaultIcon", L"", apk_icon);
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe\\SupportedTypes", L".apk", L"");
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\shvungup.exe\\shell\\open\\command", L"", cmd);
 
     // 3. Direct right-click context menu on all .apk files (works immediately regardless of UserChoice hash)
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp", L"", L"פתח באמצעות ShvungUp");
-    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp", L"Icon", icon);
+    ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp", L"Icon", app_icon);
     ok &= write_reg_sz(HKEY_CURRENT_USER, L"Software\\Classes\\SystemFileAssociations\\.apk\\shell\\ShvungUp\\command", L"", cmd);
 
     if (ok) {

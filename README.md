@@ -9,10 +9,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563EB.svg?style=for-the-badge)](LICENSE)
 [![Language: C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/chezy734-ship-it/ShvungUp/releases)
-[![Release](https://img.shields.io/badge/Release-v0.5.0-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.5.0)
-[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.75%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.5.0)
+[![Release](https://img.shields.io/badge/Release-v0.5.1-059669.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.5.1)
+[![Portable ZIP](https://img.shields.io/badge/Portable%20ZIP-0.90%20MB-7C3AED.svg?style=for-the-badge)](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.5.1)
 
-[⬇️ Download v0.5.0](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.5.0) •
+[⬇️ Download v0.5.1](https://github.com/chezy734-ship-it/ShvungUp/releases/tag/v0.5.1) •
 [🏗️ Architecture](#-architecture) •
 [⚡ Benchmarks](#-measured-performance) •
 [🚀 Quick Start](#-quick-start) •

@@ -168,7 +168,7 @@ std::shared_ptr<ViewNode> LayoutInflater::inflate_node(const ApkPackage& apk,
         v->orientation = Orientation::Horizontal;
         v->lp_width = -1.0f;
         v->is_table_row = true;
-    } else if (simple_tag == "ConstraintLayout") {
+    } else if (simple_tag == "ConstraintLayout" || simple_tag == "RelativeLayout") {
         v->is_constraint_layout = true;
     } else if (simple_tag == "Guideline") {
         v->is_guideline = true;
@@ -427,13 +427,37 @@ std::shared_ptr<ViewNode> LayoutInflater::inflate_node(const ApkPackage& apk,
             v->constraint_end_to_start = resolve_constraint_ref(a);
         } else if (a.name == "layout_constraintEnd_toEndOf" || a.name == "layout_constraintRight_toRightOf") {
             v->constraint_end_to_end = resolve_constraint_ref(a);
+        } else if (a.name == "layout_below") {
+            v->constraint_top_to_bottom = resolve_constraint_ref(a);
+        } else if (a.name == "layout_above") {
+            v->constraint_bottom_to_top = resolve_constraint_ref(a);
+        } else if (a.name == "layout_toRightOf" || a.name == "layout_toEndOf") {
+            v->constraint_start_to_end = resolve_constraint_ref(a);
+        } else if (a.name == "layout_toLeftOf" || a.name == "layout_toStartOf") {
+            v->constraint_end_to_start = resolve_constraint_ref(a);
+        } else if ((a.name == "layout_alignParentLeft" || a.name == "layout_alignParentStart") && a.typed_value.data != 0) {
+            v->constraint_start_to_start = 0xFFFFFFFFu;
+        } else if ((a.name == "layout_alignParentRight" || a.name == "layout_alignParentEnd") && a.typed_value.data != 0) {
+            v->constraint_end_to_end = 0xFFFFFFFFu;
+            v->gravity |= 0x05;
+        } else if (a.name == "layout_alignParentTop" && a.typed_value.data != 0) {
+            v->constraint_top_to_top = 0xFFFFFFFFu;
         } else if (a.name == "layout_alignParentBottom" && a.typed_value.data != 0) {
+            v->constraint_bottom_to_bottom = 0xFFFFFFFFu;
             v->gravity |= 0x50;
         } else if (a.name == "layout_centerHorizontal" && a.typed_value.data != 0) {
+            v->constraint_start_to_start = 0xFFFFFFFFu;
+            v->constraint_end_to_end = 0xFFFFFFFFu;
             v->gravity |= 0x01;
         } else if (a.name == "layout_centerVertical" && a.typed_value.data != 0) {
+            v->constraint_top_to_top = 0xFFFFFFFFu;
+            v->constraint_bottom_to_bottom = 0xFFFFFFFFu;
             v->gravity |= 0x10;
         } else if (a.name == "layout_centerInParent" && a.typed_value.data != 0) {
+            v->constraint_start_to_start = 0xFFFFFFFFu;
+            v->constraint_end_to_end = 0xFFFFFFFFu;
+            v->constraint_top_to_top = 0xFFFFFFFFu;
+            v->constraint_bottom_to_bottom = 0xFFFFFFFFu;
             v->gravity |= 0x11;
         } else if (a.name == "tag") {
             std::string t = apk.resolve_attr_string(a);

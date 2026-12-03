@@ -83,6 +83,26 @@ void register_gms_stubs_on_vm(DalvikVM& vm) {
     vm.register_native("Lcom/google/android/gms/tasks/Task;", "addOnFailureListener", "",
         [](DalvikVM&, const std::vector<Value>& a) { return a.empty() ? Value::null_val() : a[0]; });
 
+    // continueWith must actually run the continuation: callers (Crashlytics) count a
+    // CountDownLatch down inside it and wait for it, so a silent no-op times out.
+    auto task_continue = [](DalvikVM& v, const std::vector<Value>& a, bool flatten) -> Value {
+        if (a.size() < 2 || !a[0].obj) return Value::null_val();
+        const Value& cont = a.back();
+        if (cont.kind != ValKind::Object || !cont.obj) return a[0];
+        auto r = v.invoke_method(cont.obj->class_desc, "then",
+                                 "(Lcom/google/android/gms/tasks/Task;)Ljava/lang/Object;", {cont, a[0]}, true);
+        if (v.has_exception()) (void)v.take_exception();
+        if (flatten && r.obj && r.obj->class_desc == "Lcom/google/android/gms/tasks/Task;") return r;
+        return Value::from_obj(make_completed_task(v, r));
+    };
+    vm.register_native("Lcom/google/android/gms/tasks/Task;", "continueWith",
+        "(Ljava/util/concurrent/Executor;Lcom/google/android/gms/tasks/Continuation;)Lcom/google/android/gms/tasks/Task;",
+        [task_continue](DalvikVM& v, const std::vector<Value>& a) { return task_continue(v, a, false); });
+    vm.register_native("Lcom/google/android/gms/tasks/Task;", "continueWith", "",
+        [task_continue](DalvikVM& v, const std::vector<Value>& a) { return task_continue(v, a, false); });
+    vm.register_native("Lcom/google/android/gms/tasks/Task;", "continueWithTask", "",
+        [task_continue](DalvikVM& v, const std::vector<Value>& a) { return task_continue(v, a, true); });
+
     vm.register_native("Lcom/google/android/gms/tasks/Tasks;", "forResult", "(Ljava/lang/Object;)Lcom/google/android/gms/tasks/Task;",
         [](DalvikVM& v, const std::vector<Value>& a) {
             return Value::from_obj(make_completed_task(v, a.empty() ? Value::null_val() : a[0]));

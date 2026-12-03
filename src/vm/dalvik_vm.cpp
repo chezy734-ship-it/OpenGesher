@@ -19,6 +19,13 @@ std::string DalvikVM::java_name_to_desc(const std::string& dot_name) {
     return out;
 }
 
+std::vector<std::pair<std::string, std::string>> DalvikVM::capture_stack() const {
+    std::vector<std::pair<std::string, std::string>> out;
+    out.reserve(call_frames_.size());
+    for (const auto& f : call_frames_) out.emplace_back(*f.first, *f.second);
+    return out;
+}
+
 std::string DalvikVM::desc_to_java_name(const std::string& desc) {
     if (desc.size() >= 2 && desc[0] == 'L' && desc.back() == ';') {
         std::string out = desc.substr(1, desc.size() - 2);
@@ -47,6 +54,8 @@ void DalvikVM::register_native(const std::string& class_desc,
                                const std::string& method_name,
                                const std::string& proto_desc,
                                NativeMethodFn fn) {
+    if (!resolve_misses_.empty()) resolve_misses_.clear();
+    native_classes_.insert(class_desc);
     auto cls = ensure_class(class_desc);
     if (proto_desc.empty()) {
         wildcard_natives_[class_desc + "::" + method_name] = fn;
@@ -67,6 +76,8 @@ bool DalvikVM::load_dex(std::shared_ptr<DexFile> dex) {
 
     // Register lightweight class headers only — members & bytecode are materialized on first use!
     for (const auto& cd : dex->classes()) {
+        // Boot classpath wins: skip the APK's copy of a framework class we implement natively.
+        if (native_classes_.count(cd.class_desc)) continue;
         auto cls = ensure_class(cd.class_desc, cd.super_desc);
         cls->interfaces = cd.interfaces;
         cls->dex_source = dex.get();
@@ -219,6 +230,22 @@ bool DalvikVM::is_instance_of(const std::string& sub_desc, const std::string& ta
             out.push_back("Ljava/util/Map;");
         } else if (cur == "Landroid/app/Application;" || cur == "Landroid/app/Service;") {
             out.push_back("Landroid/content/Context;");
+        } else if (cur == "Ljava/util/concurrent/ScheduledExecutorService;") {
+            out.insert(out.end(), {"Ljava/util/concurrent/ExecutorService;", "Ljava/util/concurrent/Executor;"});
+        } else if (cur == "Ljava/util/concurrent/ScheduledThreadPoolExecutor;" ||
+                   cur == "Ljava/util/concurrent/ThreadPoolExecutor;") {
+            out.insert(out.end(), {"Ljava/util/concurrent/ScheduledExecutorService;",
+                                   "Ljava/util/concurrent/ExecutorService;",
+                                   "Ljava/util/concurrent/Executor;"});
+        } else if (cur == "Ljava/util/concurrent/ExecutorService;") {
+            out.push_back("Ljava/util/concurrent/Executor;");
+        } else if (cur == "Ljava/lang/Integer;") {
+            out.insert(out.end(), {"Ljava/lang/Number;", "Ljava/lang/Comparable;", "Ljava/io/Serializable;"});
+        } else if (cur == "Ljava/lang/Long;" || cur == "Ljava/lang/Short;" || cur == "Ljava/lang/Byte;" ||
+                   cur == "Ljava/lang/Float;" || cur == "Ljava/lang/Double;") {
+            out.insert(out.end(), {"Ljava/lang/Number;", "Ljava/lang/Comparable;", "Ljava/io/Serializable;"});
+        } else if (cur == "Ljava/lang/Number;") {
+            out.push_back("Ljava/io/Serializable;");
         }
     };
 
@@ -371,6 +398,10 @@ std::shared_ptr<VmMethod> DalvikVM::resolve_method(const std::string& class_desc
         return nullptr;
     };
 
+    // Negative cache: a miss is expensive (super chain + interface walk), so remember it.
+    const std::string miss_key = class_desc + '\x01' + name + '\x01' + proto + (walk_super ? "\x01s" : "\x01e");
+    if (!resolve_misses_.empty() && resolve_misses_.find(miss_key) != resolve_misses_.end()) return nullptr;
+
     // R8/D8 core-library desugaring (minSdk < 24/26) rewrites java.util.* / java.time.* / java.util.function.*
     // references to the j$. package. The shims are registered under the real java.* names, so map back.
     auto desugared_alias = [](const std::string& cls) -> std::string {
@@ -398,6 +429,41 @@ std::shared_ptr<VmMethod> DalvikVM::resolve_method(const std::string& class_desc
         if (!walk_super) break;
         cur = cit->second->super_desc;
     }
+
+    // Second pass: interfaces. Framework shims are frequently registered on interfaces
+    // (java.util.Collection.addAll, java.lang.Iterable.iterator, ...) while the call site targets a
+    // concrete class such as HashSet. Only native or implemented (default) methods are accepted.
+    std::vector<std::string> iface_queue;
+    auto collect_interfaces = [&](const std::string& start) {
+        std::string c = start;
+        for (int depth = 0; depth < 32 && !c.empty(); ++depth) {
+            auto it = classes_.find(c);
+            if (it == classes_.end()) {
+                auto alias = desugared_alias(c);
+                if (alias.empty()) break;
+                c = alias;
+                it = classes_.find(c);
+                if (it == classes_.end()) break;
+            }
+            materialize_class(*it->second);
+            for (const auto& i : it->second->interfaces) iface_queue.push_back(i);
+            if (!walk_super) break;
+            c = it->second->super_desc;
+        }
+    };
+    collect_interfaces(class_desc);
+    for (size_t i = 0; i < iface_queue.size() && i < 64; ++i) {
+        const std::string iface = iface_queue[i];
+        if (auto m = lookup_class(iface)) {
+            if ((m->access_flags & ACC_NATIVE) || (m->dex_method && m->dex_method->has_code)) return m;
+        }
+        auto it = classes_.find(iface);
+        if (it != classes_.end()) {
+            materialize_class(*it->second);
+            for (const auto& sup : it->second->interfaces) iface_queue.push_back(sup);
+        }
+    }
+    if (resolve_misses_.size() < 400000) resolve_misses_.insert(miss_key);
     return nullptr;
 }
 
@@ -445,12 +511,12 @@ Value DalvikVM::invoke_mid(const std::string& class_desc,
     auto cit = classes_.find(*target);
     if (cit != classes_.end()) {
         auto& cache = cit->second->dispatch;
-        auto cached = cache.find(method_idx);
+        auto cached = cache.find(&method_id);
         if (cached != cache.end()) {
             m = cached->second;
         } else {
             m = resolve_method(*target, method_id.name, method_id.proto_desc, true);
-            cache.emplace(method_idx, m);
+            cache.emplace(&method_id, m);
         }
     } else {
         m = resolve_method(*target, method_id.name, method_id.proto_desc, true);
@@ -510,7 +576,7 @@ Value DalvikVM::dispatch_resolved(const std::shared_ptr<VmMethod>& m,
     ++call_depth_;
     Value result = Value::null_val();
     call_frames_.emplace_back(&m->class_desc, &m->name);
-    if (m->native_fn) {
+        if (m->native_fn) {
         result = m->native_fn(*this, args);
     } else if (m->dex_method && m->dex_method->has_code) {
         result = execute_dex_method(*m, args);

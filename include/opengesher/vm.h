@@ -1,5 +1,6 @@
 #pragma once
 
+#include <unordered_set>
 #include "opengesher/common.h"
 #include "opengesher/dex.h"
 
@@ -112,7 +113,11 @@ struct VmClass {
     std::unordered_map<std::string, Value> static_fields;
     std::unordered_map<std::string, std::shared_ptr<VmMethod>> methods; // key: name + proto
     // Interpreter fast path: resolved method per DEX method id (nullptr = known missing).
-    std::unordered_map<uint32_t, std::shared_ptr<VmMethod>> dispatch;
+    // Keyed by the DexMethodId itself, not its index: indices are per DEX file, so an index-only
+    // key makes calls in one multidex file resolve to another file's method (getSystemService ->
+    // getPackageName). The DexMethodId lives in its owning DexFile, so its address is a stable,
+    // unique (file, index) identity.
+    std::unordered_map<const DexMethodId*, std::shared_ptr<VmMethod>> dispatch;
 };
 
 // Optional hook for external JNI / ELF native library lookup
@@ -139,6 +144,11 @@ public:
                          NativeMethodFn fn);
 
     void set_jni_resolver(JniResolverFn fn) { jni_resolver_ = std::move(fn); }
+
+    // Snapshot of the interpreted call stack (outermost first) as (class_desc, method_name).
+    // Throwable.getStackTrace() builds StackTraceElements from it, so loggers that walk the
+    // stack (Timber and friends) see real frames instead of an empty array.
+    std::vector<std::pair<std::string, std::string>> capture_stack() const;
 
     // Object helpers
     ObjPtr new_object(const std::string& class_desc);
@@ -209,6 +219,12 @@ private:
     std::unordered_map<std::string, std::shared_ptr<VmClass>> classes_;
     std::unordered_map<std::string, ObjPtr> class_objects_;
     std::unordered_map<std::string, NativeMethodFn> wildcard_natives_; // class::name -> fn
+    // Classes we provide natively. A real device resolves these from the boot classpath, so any
+    // copy an APK ships in its own dex (compat stubs that throw, e.g. android.os.LocaleList on
+    // API<24) must not shadow the framework implementation.
+    std::unordered_set<std::string> native_classes_;
+    // Negative resolve cache: class::name::proto keys known to have no implementation.
+    std::unordered_set<std::string> resolve_misses_;
     ObjPtr pending_exception_;
     ObjPtr caught_exception_;
     JniResolverFn jni_resolver_;

@@ -4120,6 +4120,27 @@ void register_java_stdlib(DalvikVM& vm) {
             auto p = fs_path(v.get_string(a[0].obj));
             return Value::from_obj(v.new_string(wide_to_utf8(p.filename().wstring())));
         });
+    vm.register_native("Ljava/io/File;", "getParent", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            std::string p = v.get_string(a[0].obj);
+            while (!p.empty() && (p.back() == '/' || p.back() == '\\')) p.pop_back();
+            auto slash = p.find_last_of("/\\");
+            if (slash == std::string::npos) return Value::null_val();
+            if (slash == 0) return Value::from_obj(v.new_string(p.substr(0, 1)));
+            return Value::from_obj(v.new_string(p.substr(0, slash)));
+        });
+    vm.register_native("Ljava/io/File;", "getParentFile", "()Ljava/io/File;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            std::string p = v.get_string(a[0].obj);
+            while (!p.empty() && (p.back() == '/' || p.back() == '\\')) p.pop_back();
+            auto slash = p.find_last_of("/\\");
+            if (slash == std::string::npos) return Value::null_val();
+            auto f = v.new_object("Ljava/io/File;");
+            f->str_val = slash == 0 ? p.substr(0, 1) : p.substr(0, slash);
+            return Value::from_obj(f);
+        });
     vm.register_native("Ljava/io/File;", "exists", "()Z",
         [](DalvikVM& v, const std::vector<Value>& a) {
             return Value::from_bool(std::filesystem::exists(fs_path(v.get_string(a[0].obj))));

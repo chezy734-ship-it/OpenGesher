@@ -1987,6 +1987,28 @@ void AndroidRuntime::register_android_framework() {
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/content/pm/PackageManager;")); });
     vm_.register_native("Landroid/content/Context;", "getAssets", "()Landroid/content/res/AssetManager;",
         [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_object("Landroid/content/res/AssetManager;")); });
+    // AssetManager.list lists APK asset children: SDK code (and the app's bundled-data copy)
+    // otherwise iterates a null array and dies with NoSuchElementException.
+    vm_.register_native("Landroid/content/res/AssetManager;", "list", "(Ljava/lang/String;)[Ljava/lang/String;",
+        [this](DalvikVM& v, const std::vector<Value>& a) {
+            std::string dir = (a.size() >= 2 && a[1].obj) ? v.get_string(a[1].obj) : std::string();
+            while (!dir.empty() && dir.back() == '/') dir.pop_back();
+            std::string prefix = dir.empty() ? "assets/" : "assets/" + dir + "/";
+            std::vector<std::string> names;
+            for (const auto& e : apk_.zip().list_entries(prefix)) {
+                if (e.size() <= prefix.size()) continue;
+                std::string rest = e.substr(prefix.size());
+                auto slash = rest.find('/');
+                std::string child = slash == std::string::npos ? rest : rest.substr(0, slash);
+                if (child.empty()) continue;
+                if (std::find(names.begin(), names.end(), child) == names.end()) names.push_back(child);
+            }
+            std::sort(names.begin(), names.end());
+            auto arr = v.new_array("[Ljava/lang/String;", names.size());
+            for (size_t i = 0; i < names.size(); ++i)
+                arr->array_elems[i] = Value::from_obj(v.new_string(names[i]));
+            return Value::from_obj(arr);
+        });
     vm_.register_native("Landroid/content/res/AssetManager;", "open", "",
         [this](DalvikVM& v, const std::vector<Value>& a) {
             auto is = v.new_object("Ljava/io/ByteArrayInputStream;");

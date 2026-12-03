@@ -92,6 +92,7 @@ bool DexFile::parse(std::vector<uint8_t> data) {
         uint32_t super_idx = read_u32(cp + 8);
         cls.super_desc   = (super_idx == 0xFFFFFFFFu) ? "" : type_at(super_idx);
         uint32_t ifaces_off = read_u32(cp + 12);
+        cls.annotations_off = read_u32(cp + 20);
         cls.class_data_off = read_u32(cp + 24);
         cls.static_vals_off = read_u32(cp + 28);
 
@@ -108,6 +109,96 @@ bool DexFile::parse(std::vector<uint8_t> data) {
                        " methods=" + std::to_string(method_ids_size_) +
                        " strings=" + std::to_string(string_ids_size_));
     return true;
+}
+
+const std::string& DexFile::class_signature(const DexClassDef& cls) const {
+    if (cls.signature_loaded) return cls.signature;
+    cls.signature_loaded = true;
+
+    const uint8_t* base = raw_data_.data();
+    const size_t sz = raw_data_.size();
+    if (cls.annotations_off == 0 || cls.annotations_off + 16 > sz) return cls.signature;
+
+    // Skip encoded_value payloads generically so unknown annotation elements do not desync us.
+    std::function<void(const uint8_t*&, const uint8_t*)> skip_value;
+    skip_value = [&](const uint8_t*& p, const uint8_t* end) {
+        if (p >= end) return;
+        uint8_t header = *p++;
+        uint8_t vtype = header & 0x1Fu;
+        uint8_t varg = header >> 5;
+        switch (vtype) {
+            case 0x00: case 0x1f: p = std::min(p + 1, end); break;
+            case 0x02: case 0x03: case 0x04: case 0x06: case 0x10: case 0x11:
+                p = std::min(p + varg + 1, end); break;
+            case 0x15: case 0x16: case 0x17: case 0x18: case 0x19: case 0x1a: case 0x1b:
+                read_uleb128(p, end); break;
+            case 0x1c: {
+                uint32_t n = read_uleb128(p, end);
+                for (uint32_t i = 0; i < n; ++i) skip_value(p, end);
+                break;
+            }
+            case 0x1d: {
+                read_uleb128(p, end);
+                uint32_t n = read_uleb128(p, end);
+                for (uint32_t i = 0; i < n; ++i) {
+                    read_uleb128(p, end);
+                    skip_value(p, end);
+                }
+                break;
+            }
+            case 0x1e: break;
+            default: break;
+        }
+    };
+
+    uint32_t set_off = read_u32(base + cls.annotations_off); // class_annotations_off
+    if (set_off == 0 || set_off + 4 > sz) return cls.signature;
+    uint32_t count = read_u32(base + set_off);
+    for (uint32_t i = 0; i < count && set_off + 8 + i * 4 <= sz; ++i) {
+        uint32_t item_off = read_u32(base + set_off + 4 + i * 4);
+        if (item_off == 0 || item_off + 2 > sz) continue;
+        const uint8_t* p = base + item_off + 1; // skip visibility byte
+        const uint8_t* end = base + sz;
+        uint32_t type_idx = read_uleb128(p, end);
+        if (type_at(type_idx) != "Ldalvik/annotation/Signature;") continue;
+        uint32_t elems = read_uleb128(p, end);
+        for (uint32_t e = 0; e < elems; ++e) {
+            uint32_t name_idx = read_uleb128(p, end);
+            bool is_value = string_at(name_idx) == "value";
+            if (p >= end) break;
+            uint8_t header = *p++;
+            uint8_t vtype = header & 0x1Fu;
+            uint8_t varg = header >> 5;
+            if (vtype != 0x1C) { // VALUE_ARRAY
+                const uint8_t* dummy_begin = base + (p - base);
+                (void)dummy_begin;
+                // Re-read this value from its header: step back and skip it.
+                --p;
+                skip_value(p, end);
+                continue;
+            }
+            uint32_t arr_count = read_uleb128(p, end);
+            for (uint32_t k = 0; k < arr_count && p < end; ++k) {
+                uint8_t h = *p++;
+                uint8_t t = h & 0x1Fu;
+                uint8_t a = h >> 5;
+                if (t == 0x17) { // VALUE_STRING
+                    uint32_t idx = 0;
+                    for (int b = 0; b <= static_cast<int>(a); ++b) {
+                        if (p >= end) break;
+                        idx |= static_cast<uint32_t>(*p++) << (8 * b);
+                    }
+                    // A signature is split into several strings (dex 64K chunking); the value is
+                    // their concatenation, e.g. "LTypeToken<", "Ljava/util/List<", ">;>;".
+                    if (is_value && idx < string_ids_size_) cls.signature += string_at(idx);
+                } else {
+                    --p;
+                    skip_value(p, end);
+                }
+            }
+        }
+    }
+    return cls.signature;
 }
 
 void DexFile::ensure_class_members(const DexClassDef& cls) const {

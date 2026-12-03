@@ -81,6 +81,11 @@ struct DexClassDef {
     uint32_t access_flags = 0;
     uint32_t class_data_off = 0;
     uint32_t static_vals_off = 0;
+    uint32_t annotations_off = 0;
+    // Generic signature ("Lbase/Foo<Ljava/lang/String;>;"), read from the
+    // dalvik.annotation.Signature system annotation on first reflection use.
+    mutable bool signature_loaded = false;
+    mutable std::string signature;
     mutable bool members_loaded = false;
     std::vector<std::string> interfaces;
     mutable std::vector<DexEncodedField> static_fields;
@@ -101,6 +106,8 @@ public:
     const DexMethodId& method_at(uint32_t idx) const;
 
     const std::vector<DexClassDef>& classes() const { return classes_; }
+    // Generic signature of a class, or "" when the dex has none (R8 may strip it).
+    const std::string& class_signature(const DexClassDef& cls) const;
     void ensure_class_members(const DexClassDef& cls) const;
     void ensure_method_code(const DexEncodedMethod& method) const;
     size_t string_count() const { return string_ids_size_; }

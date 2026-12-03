@@ -26,6 +26,12 @@ std::vector<std::pair<std::string, std::string>> DalvikVM::capture_stack() const
     return out;
 }
 
+std::string DalvikVM::class_signature_of(const std::string& class_desc) {
+    auto it = classes_.find(class_desc);
+    if (it == classes_.end() || !it->second->dex_source || !it->second->dex_def) return {};
+    return it->second->dex_source->class_signature(*it->second->dex_def);
+}
+
 std::string DalvikVM::desc_to_java_name(const std::string& desc) {
     if (desc.size() >= 2 && desc[0] == 'L' && desc.back() == ';') {
         std::string out = desc.substr(1, desc.size() - 2);
@@ -209,7 +215,13 @@ bool DalvikVM::is_instance_of(const std::string& sub_desc, const std::string& ta
     }
 
     auto push_builtin_supers = [](const std::string& cur, std::vector<std::string>& out) {
-        if (cur == "Ljava/lang/Class;") {
+        if (cur == "Ljava/lang/reflect/ParameterizedType;" ||
+            cur == "Ljava/lang/reflect/GenericArrayType;" ||
+            cur == "Ljava/lang/reflect/WildcardType;" ||
+            cur == "Ljava/lang/reflect/TypeVariable;") {
+            // java.lang.reflect.Type is an interface; these are its only subtypes.
+            out.push_back("Ljava/lang/reflect/Type;");
+        } else if (cur == "Ljava/lang/Class;") {
             out.insert(out.end(), {"Ljava/lang/reflect/Type;", "Ljava/lang/reflect/AnnotatedElement;",
                                    "Ljava/lang/reflect/GenericDeclaration;", "Ljava/io/Serializable;"});
         } else if (cur == "Ljava/lang/String;") {
@@ -246,6 +258,50 @@ bool DalvikVM::is_instance_of(const std::string& sub_desc, const std::string& ta
             out.insert(out.end(), {"Ljava/lang/Number;", "Ljava/lang/Comparable;", "Ljava/io/Serializable;"});
         } else if (cur == "Ljava/lang/Number;") {
             out.push_back("Ljava/io/Serializable;");
+        } else {
+            // JDK classes we shim natively: their real hierarchy lives in the boot classpath, not in
+            // the APK's dex, so casts/instanceof like (Reader) new StringReader(...) need it here.
+            static const std::pair<const char*, const char*> kSupers[] = {
+                {"Ljava/io/Reader;", "Ljava/io/Closeable;"},
+                {"Ljava/io/Writer;", "Ljava/lang/Appendable;"},
+                {"Ljava/io/Writer;", "Ljava/io/Closeable;"},
+                {"Ljava/io/Writer;", "Ljava/io/Flushable;"},
+                {"Ljava/io/InputStream;", "Ljava/io/Closeable;"},
+                {"Ljava/io/OutputStream;", "Ljava/io/Closeable;"},
+                {"Ljava/io/OutputStream;", "Ljava/io/Flushable;"},
+                {"Ljava/io/StringReader;", "Ljava/io/Reader;"},
+                {"Ljava/io/BufferedReader;", "Ljava/io/Reader;"},
+                {"Ljava/io/CharArrayReader;", "Ljava/io/Reader;"},
+                {"Ljava/io/InputStreamReader;", "Ljava/io/Reader;"},
+                {"Ljava/io/FileReader;", "Ljava/io/InputStreamReader;"},
+                {"Ljava/io/FilterReader;", "Ljava/io/Reader;"},
+                {"Ljava/io/PushbackReader;", "Ljava/io/FilterReader;"},
+                {"Ljava/io/LineNumberReader;", "Ljava/io/BufferedReader;"},
+                {"Ljava/io/StringWriter;", "Ljava/io/Writer;"},
+                {"Ljava/io/CharArrayWriter;", "Ljava/io/Writer;"},
+                {"Ljava/io/BufferedWriter;", "Ljava/io/Writer;"},
+                {"Ljava/io/OutputStreamWriter;", "Ljava/io/Writer;"},
+                {"Ljava/io/FileWriter;", "Ljava/io/OutputStreamWriter;"},
+                {"Ljava/io/PrintWriter;", "Ljava/io/Writer;"},
+                {"Ljava/io/ByteArrayInputStream;", "Ljava/io/InputStream;"},
+                {"Ljava/io/FileInputStream;", "Ljava/io/InputStream;"},
+                {"Ljava/io/FilterInputStream;", "Ljava/io/InputStream;"},
+                {"Ljava/io/BufferedInputStream;", "Ljava/io/FilterInputStream;"},
+                {"Ljava/io/DataInputStream;", "Ljava/io/FilterInputStream;"},
+                {"Ljava/io/ByteArrayOutputStream;", "Ljava/io/OutputStream;"},
+                {"Ljava/io/FileOutputStream;", "Ljava/io/OutputStream;"},
+                {"Ljava/io/FilterOutputStream;", "Ljava/io/OutputStream;"},
+                {"Ljava/io/BufferedOutputStream;", "Ljava/io/FilterOutputStream;"},
+                {"Ljava/io/PrintStream;", "Ljava/io/FilterOutputStream;"},
+                {"Ljava/io/DataOutputStream;", "Ljava/io/FilterOutputStream;"},
+                {"Ljava/io/ObjectInputStream;", "Ljava/io/InputStream;"},
+                {"Ljava/io/ObjectOutputStream;", "Ljava/io/OutputStream;"},
+                {"Ljavax/net/ssl/SSLSocketFactory;", "Ljavax/net/SocketFactory;"},
+                {"Ljavax/net/ssl/SSLSocket;", "Ljava/net/Socket;"},
+            };
+            for (const auto& e : kSupers) {
+                if (cur == e.first) out.push_back(e.second);
+            }
         }
     };
 

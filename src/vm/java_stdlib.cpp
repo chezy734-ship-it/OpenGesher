@@ -231,6 +231,178 @@ static uint64_t random_next_bits(const ObjPtr& o, int bits) {
     return seed >> (48 - bits);
 }
 
+// ----------------------------------------------------------------------------
+// Java generic signatures (dex Signature annotation) -> java.lang.reflect.Type
+// ----------------------------------------------------------------------------
+namespace {
+
+struct JavaTypeRef {
+    enum Kind { Class, Primitive, Array, TypeVar, Wildcard, Parameterized } kind = Class;
+    std::string desc;               // Class/Primitive/Array descriptor
+    std::string name;               // TypeVar identifier / raw class name
+    std::vector<JavaTypeRef> args;  // type arguments, or the single array component
+};
+
+struct JavaSigParser {
+    const std::string& s;
+    size_t i = 0;
+    explicit JavaSigParser(const std::string& sig) : s(sig) {}
+
+    char peek() const { return i < s.size() ? s[i] : '\0'; }
+    bool eat(char c) { if (peek() == c) { ++i; return true; } return false; }
+    std::string read_until(const char* stops) {
+        size_t start = i;
+        while (i < s.size() && !std::strchr(stops, s[i])) ++i;
+        return s.substr(start, i - start);
+    }
+
+    void parse_type_args(std::vector<JavaTypeRef>& out) {
+        if (!eat('<')) return;
+        while (i < s.size() && peek() != '>') {
+            if (eat('*')) {
+                JavaTypeRef w; w.kind = JavaTypeRef::Wildcard;
+                out.push_back(w);
+            } else if (eat('+') || eat('-')) {
+                JavaTypeRef w; w.kind = JavaTypeRef::Wildcard;
+                w.args.push_back(parse_type());
+                out.push_back(w);
+            } else {
+                out.push_back(parse_type());
+            }
+        }
+        eat('>');
+    }
+
+    JavaTypeRef parse_type() {
+        JavaTypeRef t;
+        if (eat('[')) {
+            t.kind = JavaTypeRef::Array;
+            t.args.push_back(parse_type());
+            return t;
+        }
+        if (eat('T')) {
+            t.kind = JavaTypeRef::TypeVar;
+            t.name = read_until(";");
+            eat(';');
+            return t;
+        }
+        if (eat('L')) {
+            std::string path = read_until("<;.");
+            std::string full = path;
+            if (peek() == '<') {
+                t.kind = JavaTypeRef::Parameterized;
+                parse_type_args(t.args);
+                while (eat('.')) {
+                    std::string inner = read_until("<;.");
+                    full += "$" + inner;
+                    if (peek() == '<') parse_type_args(t.args);
+                }
+                eat(';');
+            } else {
+                while (eat('.')) full += "$" + read_until("<;.");
+                eat(';');
+                t.kind = JavaTypeRef::Class;
+            }
+            t.desc = "L" + full + ";";
+            t.name = full;
+            return t;
+        }
+        if (i < s.size()) {
+            t.kind = JavaTypeRef::Primitive;
+            t.desc = std::string(1, s[i++]);
+        }
+        return t;
+    }
+
+    // ClassSignature: TypeParameters? SuperclassSignature SuperinterfaceSignature*
+    std::vector<JavaTypeRef> parse_class_signature() {
+        if (eat('<')) {
+            int depth = 1;
+            while (i < s.size() && depth > 0) {
+                if (s[i] == '<') ++depth;
+                else if (s[i] == '>') --depth;
+                ++i;
+            }
+        }
+        std::vector<JavaTypeRef> out;
+        while (i < s.size()) out.push_back(parse_type());
+        return out;
+    }
+};
+
+Value java_type_to_value(DalvikVM& v, const JavaTypeRef& t) {
+    switch (t.kind) {
+        case JavaTypeRef::Primitive:
+        case JavaTypeRef::Class:
+            return Value::from_obj(v.get_class_object(t.desc));
+        case JavaTypeRef::Array: {
+            if (t.args.empty()) return Value::from_obj(v.get_class_object("[Ljava/lang/Object;"));
+            const JavaTypeRef& comp = t.args[0];
+            if (comp.kind == JavaTypeRef::Class || comp.kind == JavaTypeRef::Primitive)
+                return Value::from_obj(v.get_class_object("[" + comp.desc));
+            auto gat = v.new_object("Ljava/lang/reflect/GenericArrayType;");
+            gat->set_field("genericComponentType", java_type_to_value(v, comp));
+            return Value::from_obj(gat);
+        }
+        case JavaTypeRef::TypeVar: {
+            auto tv = v.new_object("Ljava/lang/reflect/TypeVariable;");
+            tv->set_field("name", Value::from_obj(v.new_string(t.name)));
+            auto bounds = v.new_array("[Ljava/lang/reflect/Type;", 1);
+            bounds->array_elems[0] = Value::from_obj(v.get_class_object("Ljava/lang/Object;"));
+            tv->set_field("bounds", Value::from_obj(bounds));
+            return Value::from_obj(tv);
+        }
+        case JavaTypeRef::Wildcard: {
+            auto wt = v.new_object("Ljava/lang/reflect/WildcardType;");
+            auto upper = v.new_array("[Ljava/lang/reflect/Type;", t.args.empty() ? 1 : 0);
+            if (t.args.empty()) upper->array_elems[0] = Value::from_obj(v.get_class_object("Ljava/lang/Object;"));
+            else upper->array_elems[0] = java_type_to_value(v, t.args[0]);
+            wt->set_field("upperBounds", Value::from_obj(upper));
+            wt->set_field("lowerBounds", Value::from_obj(v.new_array("[Ljava/lang/reflect/Type;", 0)));
+            return Value::from_obj(wt);
+        }
+        case JavaTypeRef::Parameterized: {
+            auto pt = v.new_object("Ljava/lang/reflect/ParameterizedType;");
+            pt->set_field("rawType", Value::from_obj(v.get_class_object(t.desc)));
+            auto args = v.new_array("[Ljava/lang/reflect/Type;", t.args.size());
+            for (size_t k = 0; k < t.args.size(); ++k) args->array_elems[k] = java_type_to_value(v, t.args[k]);
+            pt->set_field("actualTypeArguments", Value::from_obj(args));
+            pt->set_field("ownerType", Value::null_val());
+            pt->set_field("typeName", Value::from_obj(v.new_string(
+                DalvikVM::desc_to_java_name(t.desc) + (t.args.empty() ? "" : "<...>"))));
+            return Value::from_obj(pt);
+        }
+    }
+    return Value::null_val();
+}
+
+// StringReader.read(char[], int, int): Gson's JsonReader pulls every character through it.
+Value string_reader_read(const Value& self, const Value& buf, int off, int len) {
+    if (!self.obj || !buf.obj || len <= 0) return Value::from_int(-1);
+    const std::string& s = self.obj->str_val;
+    int pos = self.obj->get_field("__pos").as_int();
+    if (pos < 0 || pos >= static_cast<int>(s.size())) return Value::from_int(-1);
+    int n = std::min(len, static_cast<int>(s.size()) - pos);
+    auto& arr = buf.obj->array_elems;
+    for (int i = 0; i < n; ++i) {
+        if (static_cast<size_t>(off + i) >= arr.size()) break;
+        arr[off + i] = Value::from_int(static_cast<unsigned char>(s[pos + i]));
+    }
+    self.obj->set_field("__pos", Value::from_int(pos + n));
+    return Value::from_int(n);
+}
+
+Value class_superclass_value(DalvikVM& v, const Value& cls) {
+    if (!cls.obj || cls.obj->str_val.empty()) return Value::null_val();
+    const std::string& desc = cls.obj->str_val;
+    if (desc == "Ljava/lang/Object;") return Value::null_val();
+    std::string sup = v.super_of(desc);
+    if (!sup.empty()) return Value::from_obj(v.get_class_object(sup));
+    return Value::null_val();
+}
+
+} // namespace
+
 void register_java_stdlib(DalvikVM& vm) {
     // ========================================================================
     // Standard Exception Hierarchy (so Throwable.<init> & getMessage work!)
@@ -498,24 +670,89 @@ void register_java_stdlib(DalvikVM& vm) {
             if (a.size() < 2 || !a[0].obj || !a[1].obj) return Value::from_bool(false);
             return Value::from_bool(v.is_instance_of(a[1].obj->class_desc, a[0].obj->str_val));
         });
-    auto get_super_fn = [](DalvikVM& v, const std::vector<Value>& a) {
-        if (!a.empty() && a[0].obj && !a[0].obj->str_val.empty()) {
-            const std::string& desc = a[0].obj->str_val;
-            if (desc == "Ljava/lang/Object;") return Value::null_val();
-            std::string sup = v.super_of(desc);
-            if (!sup.empty()) return Value::from_obj(v.get_class_object(sup));
-        }
-        return Value::null_val();
-    };
-    vm.register_native("Ljava/lang/Class;", "getSuperclass", "()Ljava/lang/Class;", get_super_fn);
-    vm.register_native("Ljava/lang/Class;", "getGenericSuperclass", "()Ljava/lang/reflect/Type;", get_super_fn);
+    vm.register_native("Ljava/lang/Class;", "getSuperclass", "()Ljava/lang/Class;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return a.empty() ? Value::null_val() : class_superclass_value(v, a[0]);
+        });
+    // Class.getGenericSuperclass(): the signature's first type carries the actual type arguments
+    // Gson's TypeToken capture needs ("new TypeToken<List<Foo>>() {}").
+    vm.register_native("Ljava/lang/Class;", "getGenericSuperclass", "()Ljava/lang/reflect/Type;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty()) return Value::null_val();
+            if (a[0].obj && !a[0].obj->str_val.empty()) {
+                std::string sig = v.class_signature_of(a[0].obj->str_val);
+                if (!sig.empty()) {
+                    auto parts = JavaSigParser(sig).parse_class_signature();
+                    if (!parts.empty()) return java_type_to_value(v, parts[0]);
+                }
+            }
+            return class_superclass_value(v, a[0]);
+        });
     vm.register_native("Ljava/lang/Class;", "getInterfaces", "()[Ljava/lang/Class;",
         [](DalvikVM& v, const std::vector<Value>&) {
             return Value::from_obj(v.new_array("[Ljava/lang/Class;", 0));
         });
     vm.register_native("Ljava/lang/Class;", "getGenericInterfaces", "()[Ljava/lang/reflect/Type;",
-        [](DalvikVM& v, const std::vector<Value>&) {
-            return Value::from_obj(v.new_array("[Ljava/lang/reflect/Type;", 0));
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj || a[0].obj->str_val.empty())
+                return Value::from_obj(v.new_array("[Ljava/lang/reflect/Type;", 0));
+            std::string sig = v.class_signature_of(a[0].obj->str_val);
+            if (sig.empty()) return Value::from_obj(v.new_array("[Ljava/lang/reflect/Type;", 0));
+            auto parts = JavaSigParser(sig).parse_class_signature();
+            auto arr = v.new_array("[Ljava/lang/reflect/Type;", parts.size() > 1 ? parts.size() - 1 : 0);
+            for (size_t k = 1; k < parts.size(); ++k) arr->array_elems[k - 1] = java_type_to_value(v, parts[k]);
+            return Value::from_obj(arr);
+        });
+    // java.lang.reflect.Type family, built from the parsed signature.
+    vm.register_native("Ljava/lang/reflect/ParameterizedType;", "getRawType", "()Ljava/lang/reflect/Type;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            return a[0].obj->get_field("rawType");
+        });
+    vm.register_native("Ljava/lang/reflect/ParameterizedType;", "getActualTypeArguments", "()[Ljava/lang/reflect/Type;",
+        [](DalvikVM& v, const std::vector<Value>& a) -> Value {
+            if (a.empty() || !a[0].obj) return Value::from_obj(v.new_array("[Ljava/lang/reflect/Type;", 0));
+            Value args = a[0].obj->get_field("actualTypeArguments");
+            return args.obj ? args : Value::from_obj(v.new_array("[Ljava/lang/reflect/Type;", 0));
+        });
+    vm.register_native("Ljava/lang/reflect/ParameterizedType;", "getOwnerType", "()Ljava/lang/reflect/Type;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            return a[0].obj->get_field("ownerType");
+        });
+    vm.register_native("Ljava/lang/reflect/GenericArrayType;", "getGenericComponentType", "()Ljava/lang/reflect/Type;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            return a[0].obj->get_field("genericComponentType");
+        });
+    vm.register_native("Ljava/lang/reflect/WildcardType;", "getUpperBounds", "()[Ljava/lang/reflect/Type;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            return a[0].obj->get_field("upperBounds");
+        });
+    vm.register_native("Ljava/lang/reflect/WildcardType;", "getLowerBounds", "()[Ljava/lang/reflect/Type;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            return a[0].obj->get_field("lowerBounds");
+        });
+    vm.register_native("Ljava/lang/reflect/TypeVariable;", "getName", "()Ljava/lang/String;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            return a[0].obj->get_field("name");
+        });
+    vm.register_native("Ljava/lang/reflect/TypeVariable;", "getBounds", "()[Ljava/lang/reflect/Type;",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::null_val();
+            return a[0].obj->get_field("bounds");
+        });
+    vm.register_native("Ljava/lang/reflect/Type;", "getTypeName", "",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::from_obj(v.new_string(""));
+            Value tn = a[0].obj->get_field("typeName");
+            if (tn.obj) return tn;
+            if (!a[0].obj->str_val.empty())
+                return Value::from_obj(v.new_string(DalvikVM::desc_to_java_name(a[0].obj->str_val)));
+            return Value::from_obj(v.new_string(""));
         });
     vm.register_native("Ljava/lang/Class;", "isInterface", "()Z",
         [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
@@ -3359,6 +3596,131 @@ void register_java_stdlib(DalvikVM& vm) {
             static std::mt19937 rng(42);
             return Value::from_bool((rng() & 1u) != 0);
         });
+
+    // java.io.Reader / StringReader / StringWriter (Gson JSON parsing and writing)
+    vm.register_native("Ljava/io/StringReader;", "<init>", "(Ljava/lang/String;)V",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) {
+                a[0].obj->str_val = v.get_string(a[1].obj);
+                a[0].obj->set_field("__pos", Value::from_int(0));
+            }
+            return Value::null_val();
+        });
+    auto reader_read_fn = [](DalvikVM&, const std::vector<Value>& a) {
+        if (a.size() < 4) return Value::from_int(-1);
+        return string_reader_read(a[0], a[1], a[2].as_int(), a[3].as_int());
+    };
+    vm.register_native("Ljava/io/StringReader;", "read", "([CII)I", reader_read_fn);
+    vm.register_native("Ljava/io/Reader;", "read", "([CII)I", reader_read_fn);
+    vm.register_native("Ljava/io/StringReader;", "read", "()I",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::from_int(-1);
+            const std::string& s = a[0].obj->str_val;
+            int pos = a[0].obj->get_field("__pos").as_int();
+            if (pos < 0 || pos >= static_cast<int>(s.size())) return Value::from_int(-1);
+            a[0].obj->set_field("__pos", Value::from_int(pos + 1));
+            return Value::from_int(static_cast<unsigned char>(s[pos]));
+        });
+    vm.register_native("Ljava/io/StringReader;", "close", "()V",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljava/io/StringReader;", "ready", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm.register_native("Ljava/io/StringWriter;", "write", "(Ljava/lang/String;)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() >= 2 && a[0].obj) a[0].obj->str_val += a[1].obj ? a[1].obj->str_val : "";
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/io/StringWriter;", "write", "([CII)V",
+        [](DalvikVM&, const std::vector<Value>& a) {
+            if (a.size() < 4 || !a[0].obj || !a[1].obj) return Value::null_val();
+            int off = a[2].as_int(), len = a[3].as_int();
+            auto& arr = a[1].obj->array_elems;
+            for (int i = 0; i < len && static_cast<size_t>(off + i) < arr.size(); ++i)
+                a[0].obj->str_val.push_back(static_cast<char>(arr[off + i].as_int()));
+            return Value::null_val();
+        });
+    vm.register_native("Ljava/io/StringWriter;", "toString", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            return Value::from_obj(v.new_string(a.empty() || !a[0].obj ? "" : a[0].obj->str_val));
+        });
+
+    // javax.net.ssl.TrustManagerFactory: OkHttp builds its platform trust manager during init and
+    // NPEs on a null result (platformTrustManager -> checkNotNull).
+    vm.register_native("Ljavax/net/ssl/TrustManagerFactory;", "getDefaultAlgorithm", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>&) { return Value::from_obj(v.new_string("PKIX")); });
+    vm.register_native("Ljavax/net/ssl/TrustManagerFactory;", "getInstance", "",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljavax/net/ssl/TrustManagerFactory;"));
+        });
+    vm.register_native("Ljavax/net/ssl/TrustManagerFactory;", "init", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljavax/net/ssl/TrustManagerFactory;", "getTrustManagers", "()[Ljavax/net/ssl/TrustManager;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto arr = v.new_array("[Ljavax/net/ssl/TrustManager;", 1);
+            arr->array_elems[0] = Value::from_obj(v.new_object("Ljavax/net/ssl/X509TrustManager;"));
+            return Value::from_obj(arr);
+        });
+    vm.register_native("Ljavax/net/ssl/X509TrustManager;", "checkClientTrusted", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljavax/net/ssl/X509TrustManager;", "checkServerTrusted", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljavax/net/ssl/X509TrustManager;", "getAcceptedIssuers", "()[Ljava/security/cert/X509Certificate;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_array("[Ljava/security/cert/X509Certificate;", 0));
+        });
+    vm.register_native("Ljavax/net/ssl/SSLContext;", "getInstance", "",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljavax/net/ssl/SSLContext;"));
+        });
+    vm.register_native("Ljavax/net/ssl/SSLContext;", "getDefault", "()Ljavax/net/ssl/SSLContext;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljavax/net/ssl/SSLContext;"));
+        });
+    vm.register_native("Ljavax/net/ssl/SSLContext;", "init", "",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljavax/net/ssl/SSLContext;", "getSocketFactory", "()Ljavax/net/ssl/SSLSocketFactory;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljavax/net/ssl/SSLSocketFactory;"));
+        });
+    vm.register_native("Ljavax/net/ssl/SSLContext;", "getServerSocketFactory", "()Ljavax/net/ssl/SSLServerSocketFactory;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljavax/net/ssl/SSLServerSocketFactory;"));
+        });
+    vm.register_native("Ljava/net/ProxySelector;", "getDefault", "()Ljava/net/ProxySelector;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljava/net/ProxySelector;"));
+        });
+    vm.register_native("Ljava/net/ProxySelector;", "select", "(Ljava/net/URI;)Ljava/util/List;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljava/util/ArrayList;"));
+        });
+
+    // java.security.Security: OkHttp picks its TLS platform from Security.getProviders()[0], so an
+    // empty provider list is an ArrayIndexOutOfBoundsException during Application init.
+    vm.register_native("Ljava/security/Security;", "getProviders", "",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            auto prov = v.new_object("Ljava/security/Provider;");
+            prov->set_field("name", Value::from_obj(v.new_string("AndroidOpenSSL")));
+            auto arr = v.new_array("[Ljava/security/Provider;", 1);
+            arr->array_elems[0] = Value::from_obj(prov);
+            return Value::from_obj(arr);
+        });
+    vm.register_native("Ljava/security/Provider;", "getName", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::from_obj(v.new_string(""));
+            Value n = a[0].obj->get_field("name");
+            return n.obj ? n : Value::from_obj(v.new_string(""));
+        });
+    vm.register_native("Ljava/security/Provider;", "toString", "()Ljava/lang/String;",
+        [](DalvikVM& v, const std::vector<Value>& a) {
+            if (a.empty() || !a[0].obj) return Value::from_obj(v.new_string(""));
+            Value n = a[0].obj->get_field("name");
+            return n.obj ? n : Value::from_obj(v.new_string(""));
+        });
+    vm.register_native("Ljava/security/Security;", "getProvider", "(Ljava/lang/String;)Ljava/security/Provider;",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::null_val(); });
+    vm.register_native("Ljava/security/Security;", "addProvider", "(Ljava/security/Provider;)I",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_int(-1); });
 
     // ========================================================================
     // java.net.URL / HttpURLConnection (backed by WinHTTP -> Windows Root Certs!)

@@ -150,6 +150,10 @@ public:
     // stack (Timber and friends) see real frames instead of an empty array.
     std::vector<std::pair<std::string, std::string>> capture_stack() const;
 
+    // Generic signature declared by the class in its dex (empty when it has none).
+    // Backs Class.getGenericSuperclass()/getGenericInterfaces() and java.lang.reflect.Type.
+    std::string class_signature_of(const std::string& class_desc);
+
     // Object helpers
     ObjPtr new_object(const std::string& class_desc);
     ObjPtr new_string(const std::string& utf8);

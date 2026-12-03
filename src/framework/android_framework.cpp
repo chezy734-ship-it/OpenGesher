@@ -2658,6 +2658,24 @@ void AndroidRuntime::register_android_framework() {
             }
             return Value::from_obj(v.new_object(cls));
         });
+    // Socket factories: OkHttp/analytics ask for the default factory during Application init and
+    // NPE on null. Real connections go through the WinHTTP shims, so a stub factory is enough.
+    vm_.register_native("Ljavax/net/SocketFactory;", "getDefault", "()Ljavax/net/SocketFactory;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljavax/net/SocketFactory;"));
+        });
+    vm_.register_native("Ljavax/net/ssl/SSLSocketFactory;", "getDefault", "()Ljavax/net/SocketFactory;",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljavax/net/ssl/SSLSocketFactory;"));
+        });
+    vm_.register_native("Ljavax/net/SocketFactory;", "createSocket", "",
+        [](DalvikVM& v, const std::vector<Value>&) {
+            return Value::from_obj(v.new_object("Ljava/net/Socket;"));
+        });
+    vm_.register_native("Ljava/net/Socket;", "isConnected", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(true); });
+    vm_.register_native("Ljava/net/Socket;", "isClosed", "()Z",
+        [](DalvikVM&, const std::vector<Value>&) { return Value::from_bool(false); });
     // Animations: the consent/splash screens start a fade-in and crash on a null Animation.
     vm_.register_native("Landroid/view/animation/AnimationUtils;", "loadAnimation",
         "(Landroid/content/Context;I)Landroid/view/animation/Animation;",

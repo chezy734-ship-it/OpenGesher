@@ -154,6 +154,10 @@ public:
     // Backs Class.getGenericSuperclass()/getGenericInterfaces() and java.lang.reflect.Type.
     std::string class_signature_of(const std::string& class_desc);
 
+    // Declared instance fields (name, type descriptor) straight from the dex class definition;
+    // Class.getDeclaredFields feeds Gson's reflective adapter with it.
+    std::vector<std::pair<std::string, std::string>> class_instance_fields(const std::string& desc);
+
     // Object helpers
     ObjPtr new_object(const std::string& class_desc);
     ObjPtr new_string(const std::string& utf8);

@@ -92,6 +92,16 @@ bool DalvikVM::load_dex(std::shared_ptr<DexFile> dex) {
     return true;
 }
 
+std::vector<std::pair<std::string, std::string>> DalvikVM::class_instance_fields(const std::string& desc) {
+    std::vector<std::pair<std::string, std::string>> out;
+    auto it = classes_.find(desc);
+    if (it == classes_.end() || !it->second->dex_source || !it->second->dex_def) return out;
+    materialize_class(*it->second);
+    for (const auto& f : it->second->dex_def->instance_fields)
+        out.emplace_back(f.name, f.type_desc);
+    return out;
+}
+
 void DalvikVM::materialize_class(VmClass& cls) {
     if (cls.dex_members_materialized || !cls.dex_source || !cls.dex_def) return;
     cls.dex_members_materialized = true;
